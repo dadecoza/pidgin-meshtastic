@@ -49,6 +49,9 @@
 
 #define PROTO_NAME "meshtastic"
 static PurplePlugin *_mt_protocol = NULL;
+#ifdef _WIN32
+static GList *mt_serial_cleanup = NULL;
+#endif
 
 /**
  *
@@ -3940,6 +3943,7 @@ static gboolean mt_serial_release(gpointer data)
     if (mta->serial_read.hEvent) CloseHandle(mta->serial_read.hEvent);
     if (mta->serial_write.hEvent) CloseHandle(mta->serial_write.hEvent);
     mta->cleanup_timeout = 0;
+    mt_serial_cleanup = g_list_remove(mt_serial_cleanup, mta);
     g_free(mta);
     return FALSE;
 }
@@ -3984,6 +3988,7 @@ static void mt_close(PurpleConnection *gc)
     if (mta->read_pending || mta->write_pending) {
         mta->account = NULL;
         mta->gc = NULL;
+        mt_serial_cleanup = g_list_prepend(mt_serial_cleanup, mta);
         mta->cleanup_timeout = purple_timeout_add(10, mt_serial_release, mta);
         return;
     }
@@ -4148,6 +4153,9 @@ static gboolean plugin_load(PurplePlugin *plugin)
 static gboolean plugin_unload(PurplePlugin *plugin)
 {
     (void)plugin;
+#ifdef _WIN32
+    if (mt_serial_cleanup) return FALSE; /* Timer code must remain loaded until cancellation completes. */
+#endif
     return TRUE;
 }
 
