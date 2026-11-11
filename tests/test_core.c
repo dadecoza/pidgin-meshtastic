@@ -1,6 +1,7 @@
 #include <glib.h>
 #include <string.h>
 #include "mt_safety.h"
+#include "mt_framing.h"
 static void safety(void)
 {
     char dest[4] = "old";
@@ -35,9 +36,46 @@ static void safety(void)
     g_assert_false(mt_parse_number("91", -90, 90, &value));
     g_assert_false(mt_parse_number("2junk", -90, 90, &value));
 }
+typedef struct { unsigned count; size_t length; } Frames;
+static void frame(void *context, const uint8_t *payload, size_t length)
+{
+    Frames *f = context;
+    g_assert_cmpuint(payload[0], ==, 42);
+    f->count++; f->length = length;
+}
+static void framing(void)
+{
+    MtFrameParser p = {0};
+    Frames f = {0};
+    uint8_t valid[] = {0x94, 0xc3, 0, 2, 42, 7};
+    uint8_t noise[] = {1, 0x94, 0x94, 3, 0x94, 0xc3, 0xff, 0xff, 0x94, 0xc3, 0, 0};
+    unsigned i;
+    mt_frame_feed(&p, valid, sizeof valid, frame, &f);
+    g_assert_cmpuint(f.count, ==, 1);
+    for (i = 0; i < sizeof valid; i++) mt_frame_feed(&p, valid + i, 1, frame, &f);
+    g_assert_cmpuint(f.count, ==, 2);
+    mt_frame_feed(&p, valid, 5, frame, &f);
+    g_assert_cmpuint(f.count, ==, 2);
+    mt_frame_feed(&p, valid + 5, 1, frame, &f);
+    g_assert_cmpuint(f.count, ==, 3);
+    mt_frame_feed(&p, noise, sizeof noise, frame, &f);
+    mt_frame_feed(&p, valid, sizeof valid, frame, &f);
+    g_assert_cmpuint(f.count, ==, 4);
+    { uint8_t pair[12]; memcpy(pair, valid, 6); memcpy(pair + 6, valid, 6);
+      mt_frame_feed(&p, pair, sizeof pair, frame, &f); }
+    g_assert_cmpuint(f.count, ==, 6);
+    for (i = 1; i < sizeof valid; i++) {
+        mt_frame_feed(&p, valid, i, frame, &f);
+        mt_frame_reset(&p);
+        mt_frame_feed(&p, valid, sizeof valid, frame, &f);
+    }
+    g_assert_cmpuint(f.count, ==, 11);
+    g_assert_cmpuint(f.length, ==, 2);
+}
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/core/safety", safety);
+    g_test_add_func("/core/framing", framing);
     return g_test_run();
 }

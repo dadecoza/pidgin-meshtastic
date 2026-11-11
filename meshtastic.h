@@ -2,6 +2,7 @@
 #define _MESHTASTIC_H
 
 #include <glib.h>
+#include "mt_framing.h"
 #include <connection.h>
 #include <account.h>
 
@@ -58,6 +59,11 @@ typedef struct MeshtasticAccount_
     HANDLE handle;
     guint mt_handle_timeout;
 #endif
+    MtFrameParser parser;
+    guint mt_initial_config_timeout;
+    guint output_watch;
+    GByteArray *output;
+    gboolean is_socket;
     uint8_t protobuf[MESHTASTIC_BUFFER_SIZE];
     uint16_t protobuf_size;
     uint16_t protobuf_remaining;

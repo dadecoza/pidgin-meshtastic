@@ -58,13 +58,15 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
 {
     mta->protobuf_size = 0;
     mta->protobuf_remaining = 0;
+    mt_frame_reset(&mta->parser);
+    mta->is_socket = type == meshtastic_socket_connection;
 
     if (type == meshtastic_serial_connection)
     {
         purple_debug_info(PROTO_NAME, "Making serial connection\n");
 #ifndef _WIN32
         struct termios tty;
-        mta->fd = open(port, O_RDWR);
+        mta->fd = open(port, O_RDWR | O_NOCTTY | O_NONBLOCK);
         mta->protobuf_size = 0;
         mta->protobuf_remaining = 0;
         if (tcgetattr(mta->fd, &tty) != 0)
@@ -87,7 +89,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         tty.c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL); // Disable any special handling of received bytes
         tty.c_oflag &= ~OPOST;                                                       // Prevent special interpretation of output bytes (e.g. newline chars)
         tty.c_oflag &= ~ONLCR;                                                       // Prevent conversion of newline to carriage return/line feed
-        tty.c_cc[VTIME] = 10;                                                        // Wait for up to 1s (10 deciseconds), returning as soon as any data is received.
+        tty.c_cc[VTIME] = 0;                                                        // Wait for up to 1s (10 deciseconds), returning as soon as any data is received.
         tty.c_cc[VMIN] = 0;
         cfsetispeed(&tty, B115200);
         cfsetospeed(&tty, B115200);
@@ -97,7 +99,8 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
             return 1;
         }
 #else
-        char portbuf[20];
+        char portbuf[256];
+        if (strlen(port) > sizeof(portbuf) - 5) return 1;
         g_snprintf(portbuf, sizeof(portbuf), "\\\\.\\%s", port);
         purple_debug_info(PROTO_NAME, "Creating Windows HANDLE to %s ...\n", portbuf);
         mta->handle = CreateFileA(portbuf, GENERIC_READ | GENERIC_WRITE, 0, NULL,
@@ -119,7 +122,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         // Configure read and write operations to time out after 100 ms.
         COMMTIMEOUTS timeouts = {0};
         timeouts.ReadIntervalTimeout = MAXDWORD;
-        timeouts.ReadTotalTimeoutConstant = 100;
+        timeouts.ReadTotalTimeoutConstant = 0;
         timeouts.ReadTotalTimeoutMultiplier = 0;
         timeouts.WriteTotalTimeoutConstant = 100;
         timeouts.WriteTotalTimeoutMultiplier = 0;
@@ -132,6 +135,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
             return 1;
         }
         DCB state = {0};
+        state.DCBlength = sizeof(DCB);
         success = GetCommState(mta->handle, &state);
         if (!success)
         {
@@ -191,25 +195,66 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         purple_debug_error(PROTO_NAME, "Unexpected connection type\n");
         return 1;
     }
+#ifndef _WIN32
+    if (fcntl(mta->fd, F_SETFL, fcntl(mta->fd, F_GETFL) | O_NONBLOCK) < 0) return 1;
+#else
+    { u_long mode = 1; if (ioctlsocket(mta->fd, FIONBIO, &mode)) return 1; }
+#endif
     mta->gc->inpa = purple_input_add(mta->fd, PURPLE_INPUT_READ, mt_from_radio_cb, mta);
     return 0; // success
 }
 
+static int mt_flush_output(MeshtasticAccount *mta)
+{
+    int written;
+    if (!mta->output->len) return 0;
+#ifdef _WIN32
+    if (mta->handle != INVALID_HANDLE_VALUE) {
+        DWORD n = 0;
+        if (!WriteFile(mta->handle, mta->output->data, mta->output->len, &n, NULL)) return -1;
+        written = n;
+    } else {
+        written = send(mta->fd, (const char *)mta->output->data, mta->output->len, 0);
+        if (written < 0 && (WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAEINTR)) return 0;
+    }
+#else
+    if (mta->is_socket)
+        written = send(mta->fd, mta->output->data, mta->output->len, MSG_NOSIGNAL);
+    else
+        written = write(mta->fd, mta->output->data, mta->output->len);
+    if (written < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+#endif
+    if (written < 0) return -1;
+    if (written > 0) g_byte_array_remove_range(mta->output, 0, written);
+    return 0;
+}
+
+static void mt_output_ready(gpointer data, gint source, PurpleInputCondition condition)
+{
+    MeshtasticAccount *mta = data;
+    (void)source; (void)condition;
+    if (mt_flush_output(mta) < 0) {
+        purple_connection_error_reason(mta->gc, PURPLE_CONNECTION_ERROR_NETWORK_ERROR, "Radio write failed");
+        return;
+    }
+    if (!mta->output->len && mta->output_watch) {
+        purple_input_remove(mta->output_watch);
+        mta->output_watch = 0;
+    }
+}
+
+/* Success means accepted by the bounded local queue, not acknowledged by radio. */
 int mt_write(MeshtasticAccount *mta, uint8_t *buffer, size_t size)
 {
+    if (!mta || !buffer || !mta->output || size > 65536 || mta->output->len > 65536 - size) return -1;
+    g_byte_array_append(mta->output, buffer, size);
+    if (mt_flush_output(mta) < 0) return -1;
 #ifdef _WIN32
-    if (mta->handle != INVALID_HANDLE_VALUE)
-    {
-        DWORD written;
-        BOOL success = WriteFile(mta->handle, buffer, size, &written, NULL);
-        if (!success)
-        {
-            return -1;
-        }
-        return written;
-    }
+    if (mta->handle != INVALID_HANDLE_VALUE) return size;
 #endif
-    return write(mta->fd, buffer, size);
+    if (mta->output->len && !mta->output_watch)
+        mta->output_watch = purple_input_add(mta->fd, PURPLE_INPUT_WRITE, mt_output_ready, mta);
+    return size;
 }
 
 int mt_read(MeshtasticAccount *mta, uint8_t *buffer, size_t size)
@@ -223,7 +268,8 @@ int mt_read(MeshtasticAccount *mta, uint8_t *buffer, size_t size)
         BOOL success = ReadFile(mta->handle, buffer, size, &received, NULL);
         if (!success)
         {
-            len = -1;
+            purple_connection_error_reason(mta->gc, PURPLE_CONNECTION_ERROR_NETWORK_ERROR, "Serial read failed");
+            return -1;
         }
         else
         {
@@ -232,12 +278,13 @@ int mt_read(MeshtasticAccount *mta, uint8_t *buffer, size_t size)
     }
     else
     {
-        len = read(mta->fd, buffer, size);
+        len = recv(mta->fd, (char *)buffer, size, 0);
+        if (len < 0 && WSAGetLastError() == WSAEWOULDBLOCK) return 0;
     }
 #else
     len = read(mta->fd, buffer, size);
 #endif
-    if (len < 0 && errno == EAGAIN)
+    if (len < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
     {
         return 0;
     }
@@ -250,6 +297,7 @@ int mt_read(MeshtasticAccount *mta, uint8_t *buffer, size_t size)
     }
     else if (len == 0)
     {
+        if (!mta->is_socket) return 0;
         purple_connection_error_reason(mta->gc, PURPLE_CONNECTION_ERROR_NETWORK_ERROR, _("Radio closed the connection"));
         return -1;
     }
@@ -320,6 +368,7 @@ int mt_request_initial_config(MeshtasticAccount *mta)
 static gboolean mt_request_initial_config_timed(MeshtasticAccount *mta)
 {
     int result;
+    mta->mt_initial_config_timeout = 0;
     result = mt_request_initial_config(mta);
     purple_debug_info(PROTO_NAME, "Timed config request sent {%d}\n", result);
     return FALSE;
@@ -1263,52 +1312,21 @@ static void mt_received_from_radio(MeshtasticAccount *mta)
  * Event Loop Functions
  *
  */
+static void mt_frame_received(void *context, const uint8_t *payload, size_t length)
+{
+    MeshtasticAccount *mta = context;
+    memcpy(mta->protobuf, payload, length);
+    mta->protobuf_size = length;
+    mt_received_from_radio(mta);
+}
+
 static void mt_get_packet(gpointer data)
 {
     MeshtasticAccount *mta = data;
-    uint8_t b, msb, lsb;
-    size_t size;
-    int bytes_num;
-    if (mta->protobuf_remaining == 0)
-    {
-        bytes_num = mt_read(mta, &b, 1);
-        if (bytes_num <= 0)
-            return;
-        if (b != START_BYTE_1)
-            return;
-        bytes_num = mt_read(mta, &b, 1);
-        if (bytes_num <= 0)
-            return;
-        if (b != START_BYTE_2)
-            return;
-        bytes_num = mt_read(mta, &msb, 1);
-        if (bytes_num <= 0)
-            return;
-        bytes_num = mt_read(mta, &lsb, 1);
-        if (bytes_num <= 0)
-            return;
-        size = ((int)msb << 8) | (int)lsb;
-        if (size > MESHTASTIC_BUFFER_SIZE)
-        {
-            purple_debug_error(PROTO_NAME, "Protobuf size larger than buffer (%d)\n", MESHTASTIC_BUFFER_SIZE);
-            return;
-        }
-        mta->protobuf_size = size;
-        mta->protobuf_remaining = size;
-    }
-    bytes_num = mt_read(mta, mta->protobuf + (mta->protobuf_size - mta->protobuf_remaining), mta->protobuf_remaining);
-    if (bytes_num <= 0)
-    {
-        purple_debug_error(PROTO_NAME, "Something went wrong while receiving protobuf ... aborting\n");
-        mta->protobuf_size = 0;
-        mta->protobuf_remaining = 0;
-        return;
-    }
-    mta->protobuf_remaining = mta->protobuf_remaining - bytes_num;
-    if (mta->protobuf_remaining == 0)
-    {
-        mt_received_from_radio(mta);
-    }
+    uint8_t buffer[1024];
+    int received = mt_read(mta, buffer, sizeof(buffer));
+    if (received > 0)
+        mt_frame_feed(&mta->parser, buffer, received, mt_frame_received, mta);
 }
 
 static void mt_from_radio_cb(gpointer data, gint source, PurpleInputCondition cond)
@@ -1321,6 +1339,10 @@ static gboolean mt_read_handle(MeshtasticAccount *mta)
 {
     DWORD dwErrors;
     COMSTAT commStatus;
+    if (mt_flush_output(mta) < 0) {
+        purple_connection_error_reason(mta->gc, PURPLE_CONNECTION_ERROR_NETWORK_ERROR, "Serial write failed");
+        return FALSE;
+    }
     ClearCommError(mta->handle, &dwErrors, &commStatus);
     while ((commStatus.cbInQue > 0) && (dwErrors <= 0))
     {
@@ -3526,6 +3548,8 @@ MeshtasticAccount *mt_init_account(PurpleAccount *account)
     meshtastic_Config *config = g_new0(meshtastic_Config, 1);
     meshtastic_DeviceMetadata *metadata = g_new0(meshtastic_DeviceMetadata, 1);
     meshtastic_AdminMessage_session_passkey_t *session_passkey = g_new0(meshtastic_AdminMessage_session_passkey_t, 1);
+    mta->fd = -1;
+    mta->output = g_byte_array_new();
     mta->account = account;
     mta->gc = gc;
     mta->protobuf_size = 0;
@@ -3568,7 +3592,7 @@ static void mt_login(PurpleAccount *account)
         uint8_t buffer[32];
         memset(buffer, START_BYTE_2, sizeof(buffer));
         mt_write(mta, buffer, 32);
-        purple_timeout_add(100, (GSourceFunc)mt_request_initial_config_timed, mta);
+        mta->mt_initial_config_timeout = purple_timeout_add(100, (GSourceFunc)mt_request_initial_config_timed, mta);
     }
     else
     {
