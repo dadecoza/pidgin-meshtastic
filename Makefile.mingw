@@ -45,6 +45,7 @@ meshtastic/connection_status.pb.c \
 $(NANOPB_DIR)/pb_encode.c \
 $(NANOPB_DIR)/pb_decode.c \
 $(NANOPB_DIR)/pb_common.c \
+mt_safety.c \
 mtstrings.c \
 meshtastic.c
 

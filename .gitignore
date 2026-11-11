@@ -52,3 +52,5 @@ Mkfile.old
 dkms.conf
 
 .vscode
+/tests/test_core
+/tests/test_core-sanitize

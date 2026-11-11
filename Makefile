@@ -29,10 +29,11 @@ meshtastic/connection_status.pb.c \
 $(NANOPB_DIR)/pb_encode.c \
 $(NANOPB_DIR)/pb_decode.c \
 $(NANOPB_DIR)/pb_common.c \
+mt_safety.c \
 mtstrings.c \
 meshtastic.c
 
-libmeshtastic.so: $(C_SRC)
+libmeshtastic.so: $(CSRC) $(wildcard *.h meshtastic/*.h nanopb/*.h)
 	$(CC) $(INCLUDE_PATHS) $(CSRC) -o $@ $(CFLAGS) $(LDFLAGS) -olibmeshtastic.so -shared
 clean:
 	rm -f *.so *.o
@@ -51,4 +52,16 @@ install: libmeshtastic.so
 	install -m 644 pixmaps/pidgin/protocols/22/meshtastic.png $(DATA_DIR)/pixmaps/pidgin/protocols/22/meshtastic.png
 	install -d $(DATA_DIR)/pixmaps/pidgin/protocols/48
 	install -m 644 pixmaps/pidgin/protocols/48/meshtastic.png $(DATA_DIR)/pixmaps/pidgin/protocols/48/meshtastic.png
-	
+
+.PHONY: all clean install test test-sanitize
+TEST_FLAGS = -std=c99 -Wall -Wextra -Werror -g $(shell pkg-config --cflags glib-2.0) -I.
+TEST_LIBS = $(shell pkg-config --libs glib-2.0) -lm
+TEST_SRC = tests/test_core.c mt_safety.c
+
+tests/test_core: $(TEST_SRC) mt_safety.h
+	$(CC) $(TEST_FLAGS) $(TEST_SRC) -o $@ $(TEST_LIBS)
+test: tests/test_core
+	./tests/test_core
+test-sanitize:
+	$(CC) $(TEST_FLAGS) -fsanitize=address,undefined -fno-omit-frame-pointer $(TEST_SRC) -o tests/test_core-sanitize $(TEST_LIBS)
+	ASAN_OPTIONS=detect_leaks=1 ./tests/test_core-sanitize
