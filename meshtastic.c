@@ -512,7 +512,11 @@ int mt_send_admin(MeshtasticAccount *mta, meshtastic_AdminMessage admin, int32_t
         memset(&admin.session_passkey, 0, sizeof(admin.session_passkey));
         if (key) admin.session_passkey = *key;
     }
-    if (!pb_encode(&stream, meshtastic_AdminMessage_fields, &admin)) { mt_clear_callbacks(mta); return -1; }
+    if (!pb_encode(&stream, meshtastic_AdminMessage_fields, &admin)) {
+        mt_clear_callbacks(mta);
+        purple_notify_error(mta->gc, "Encoding failed", "Configuration was not sent", "Configuration exceeds the supported radio payload capacity.");
+        return -1;
+    }
     meshPacket.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
     meshPacket.id = mt_pending_id(mta->pending);
     meshPacket.decoded.portnum = meshtastic_PortNum_ADMIN_APP;
@@ -1550,6 +1554,7 @@ static void mt_received_from_radio(MeshtasticAccount *mta)
 static void mt_frame_received(void *context, const uint8_t *payload, size_t length)
 {
     MeshtasticAccount *mta = context;
+    if (length > sizeof(mta->protobuf)) return;
     memcpy(mta->protobuf, payload, length);
     mta->protobuf_size = length;
     mt_received_from_radio(mta);
@@ -1768,6 +1773,7 @@ static void mt_cancel_cb(MeshtasticConfigFields *cf, PurpleRequestFields *fields
 
 static void mt_invalid_config(MeshtasticConfigFields *cf)
 {
+    if (!cf) return;
     purple_notify_error(cf->mta->gc, "Invalid configuration", "Configuration was not sent",
         "Check field lengths, numeric ranges and canonical base64 key lengths (32 bytes; channel PSK: 0, 1, 16 or 32 bytes).");
     mt_cancel_cb(cf, NULL);
