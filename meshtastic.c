@@ -54,6 +54,22 @@ static PurplePlugin *_mt_protocol = NULL;
  * Protocol Functions
  *
  */
+static void mt_close_transport(MeshtasticAccount *mta)
+{
+    if (mta->gc->inpa) { purple_input_remove(mta->gc->inpa); mta->gc->inpa = 0; }
+    if (mta->output_watch) { purple_input_remove(mta->output_watch); mta->output_watch = 0; }
+#ifdef _WIN32
+    if (mta->mt_handle_timeout) { purple_timeout_remove(mta->mt_handle_timeout); mta->mt_handle_timeout = 0; }
+    if (mta->handle != INVALID_HANDLE_VALUE) { CloseHandle(mta->handle); mta->handle = INVALID_HANDLE_VALUE; }
+    if (mta->fd >= 0) closesocket(mta->fd);
+#else
+    if (mta->fd >= 0) close(mta->fd);
+#endif
+    mta->fd = -1;
+    mt_frame_reset(&mta->parser);
+    if (mta->output) g_byte_array_set_size(mta->output, 0);
+}
+
 int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
 {
     mta->protobuf_size = 0;
@@ -72,6 +88,8 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         if (tcgetattr(mta->fd, &tty) != 0)
         {
             purple_debug_error(PROTO_NAME, "Error %i from tcgetattr: %s\n", errno, strerror(errno));
+            if (mta->fd >= 0) close(mta->fd);
+            mta->fd = -1;
             return 1;
         }
         tty.c_cflag &= ~PARENB;        // Clear parity bit, disabling parity (most common)
@@ -96,6 +114,8 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         if (tcsetattr(mta->fd, TCSANOW, &tty) != 0)
         {
             purple_debug_error(PROTO_NAME, "Error %i from tcsetattr: %s\n", errno, strerror(errno));
+            close(mta->fd);
+            mta->fd = -1;
             return 1;
         }
 #else
@@ -116,6 +136,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         {
             purple_debug_error(PROTO_NAME, "Failed to flush handle buffers\n");
             CloseHandle(mta->handle);
+            mta->handle = INVALID_HANDLE_VALUE;
             return 1;
         }
 
@@ -132,6 +153,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         {
             purple_debug_error(PROTO_NAME, "Failed to configure handle timeouts\n");
             CloseHandle(mta->handle);
+            mta->handle = INVALID_HANDLE_VALUE;
             return 1;
         }
         DCB state = {0};
@@ -141,6 +163,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         {
             purple_debug_error(PROTO_NAME, "Failed to get port state\n");
             CloseHandle(mta->handle);
+            mta->handle = INVALID_HANDLE_VALUE;
             return 1;
         }
         state.DCBlength = sizeof(DCB);
@@ -155,6 +178,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         {
             purple_debug_error(PROTO_NAME, "Failed to configure serial port\n");
             CloseHandle(mta->handle);
+            mta->handle = INVALID_HANDLE_VALUE;
             return 1;
         }
         success = FlushFileBuffers(mta->handle);
@@ -162,6 +186,7 @@ int mt_connect(MeshtasticAccount *mta, char *port, enum connection_type type)
         {
             purple_debug_error(PROTO_NAME, "Failed to flush handle buffers\n");
             CloseHandle(mta->handle);
+            mta->handle = INVALID_HANDLE_VALUE;
             return 1;
         }
         mta->mt_handle_timeout = purple_timeout_add(100, (GSourceFunc)mt_read_handle, mta);
@@ -674,6 +699,7 @@ static gchar *from_int(guint64 id)
 
 void mt_join_room(MeshtasticAccount *mta, PurpleConvChat *chat)
 {
+    if (!mta->me) return;
     if (!purple_conv_chat_find_user(chat, (const char *)mta->me->user.id))
     {
         purple_conv_chat_add_user(chat, mta->me->user.id, NULL, PURPLE_CBFLAGS_NONE, FALSE);
@@ -734,10 +760,17 @@ void mt_update_presence(MeshtasticAccount *mta, PurpleBuddy *buddy)
     }
 }
 
+static PurpleChat *mt_find_channel(MeshtasticAccount *mta, uint32_t index)
+{
+    char id[16];
+    g_snprintf(id, sizeof(id), "%u", index);
+    return mt_find_blist_chat(mta->account, id);
+}
+
 int mt_get_channel_name(MeshtasticAccount *mta, int id, char *name, size_t capacity)
 {
     PurpleChat *chat = NULL;
-    chat = mt_find_blist_chat(mta->account, from_int(id));
+    chat = mt_find_channel(mta, id);
     if (chat)
     {
         GHashTable *components = purple_chat_get_components(chat);
@@ -830,6 +863,7 @@ PurpleBuddy *mt_unknown_buddy(PurpleAccount *account, uint32_t id)
     g_strlcpy(user.long_name, long_name, sizeof(user.long_name));
     g_strlcpy(user.short_name, short_name, sizeof(user.short_name));
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return NULL;
     mta = gc->proto_data;
     return mt_add_meshtastic_buddy(mta, id, user);
 }
@@ -874,7 +908,7 @@ void mt_handle_text_message_app(MeshtasticAccount *mta, meshtastic_MeshPacket *p
     purple_debug_info(PROTO_NAME, "New Incoming message\n");
     if (packet->to == 0xFFFFFFFF)
     {
-        PurpleChat *chat = mt_find_blist_chat(mta->account, from_int(packet->channel));
+        PurpleChat *chat = mt_find_channel(mta, packet->channel);
         if (!chat)
         {
             purple_debug_error(PROTO_NAME, "Channel not found\n");
@@ -1059,6 +1093,7 @@ void mt_handle_traceroute_app(MeshtasticAccount *mta, meshtastic_MeshPacket *pac
     if (!status)
         return;
     target_buddy = mt_find_blist_buddy(mta->account, packet->from);
+    if (!target_buddy || !mta->me) return;
     info = purple_notify_user_info_new();
     purple_notify_user_info_add_section_header(info, g_strdup_printf("Path towards %s", target_buddy->alias));
     purple_notify_user_info_add_pair(info, g_strdup_printf("%d", 1), mta->me->user.long_name);
@@ -1195,6 +1230,7 @@ void mt_handle_channel(MeshtasticAccount *mta, meshtastic_Channel *channel)
             mta->admin_channel = 0;
         if (chat)
             purple_blist_remove_chat(chat);
+        g_free(id);
         // purple_blist_node_set_flags((PurpleBlistNode *)chat,  PURPLE_BLIST_NODE_FLAG_INVISIBLE);
         return;
     }
@@ -1232,6 +1268,7 @@ void mt_handle_channel(MeshtasticAccount *mta, meshtastic_Channel *channel)
         GHashTable *components = purple_chat_get_components(chat);
         g_hash_table_replace(components, g_strdup("name"), g_strdup(name));
         purple_blist_alias_chat(chat, name);
+        g_free(id);
     }
 }
 
@@ -1413,7 +1450,7 @@ void mt_user_info_base(PurpleBuddy *buddy, PurpleNotifyUserInfo *user_info)
     PurpleConnection *gc;
     MeshtasticAccount *mta;
     MeshtasticBuddy *me;
-    MeshtasticBuddy *mb = buddy->proto_data;
+    MeshtasticBuddy *mb = buddy ? buddy->proto_data : NULL;
     int32_t rssi;
     float snr;
     double lat1, lon1, lat2, lon2, distance;
@@ -1480,9 +1517,10 @@ void mt_user_info_base(PurpleBuddy *buddy, PurpleNotifyUserInfo *user_info)
     // Distance
     account = buddy->account;
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     me = mta->me;
-    if ((me->info.position.latitude_i) && (mb->info.position.latitude_i))
+    if (me && (me->info.position.latitude_i) && (mb->info.position.latitude_i))
     {
         lat1 = me->info.position.latitude_i * 1e-7;
         lon1 = me->info.position.longitude_i * 1e-7;
@@ -1503,11 +1541,18 @@ void mt_user_info_base(PurpleBuddy *buddy, PurpleNotifyUserInfo *user_info)
  * Configuration screens
  *
  */
+static void mt_config_fields_free(MeshtasticConfigFields *cf)
+{
+    if (!cf) return;
+    cf->mta->dialogs = g_list_remove(cf->mta->dialogs, cf);
+    g_free(cf->config);
+    g_free(cf);
+}
+
 static void mt_cancel_cb(MeshtasticConfigFields *cf, PurpleRequestFields *fields)
 {
     (void)fields;
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 static void mt_invalid_config(MeshtasticConfigFields *cf)
@@ -1526,8 +1571,7 @@ void mt_save_user_config(MeshtasticConfigFields *cf)
     if (!mt_copy_string(user->short_name, sizeof(user->short_name), purple_request_fields_get_string(cf->fields, "short_name"))) { mt_invalid_config(cf); return; }
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_owner_config(cf->mta, mb->id, *user);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_user_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_User user)
@@ -1553,6 +1597,7 @@ void mt_request_user_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtast
     usr = g_new0(meshtastic_User, 1);
     memcpy(usr, &user, sizeof(meshtastic_User));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = usr;
@@ -1615,8 +1660,7 @@ void mt_save_lora_config(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_lora_config(cf->mta, mb->id, config->payload_variant.lora);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_lora_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Config config)
@@ -1671,6 +1715,7 @@ void mt_request_lora_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtast
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, &config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -1712,8 +1757,7 @@ void mt_save_lora_region_config(MeshtasticConfigFields *cf)
         cf->mta->cb_routing = &mt_acknowledge_cb;
         mt_set_lora_config(cf->mta, mb->id, config->payload_variant.lora);
     }
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_lora_region_config(MeshtasticAccount *mta)
@@ -1723,7 +1767,7 @@ void mt_request_lora_region_config(MeshtasticAccount *mta)
     meshtastic_Config *con;
     PurpleRequestFields *fields = purple_request_fields_new();
     PurpleRequestFieldGroup *lora_config = purple_request_field_group_new(NULL);
-    PurpleBuddy *buddy = mt_find_blist_buddy(mta->account, mta->me->id);
+    PurpleBuddy *buddy = mt_find_blist_buddy(mta->account, mta->id);
     int i;
     // region
     region = purple_request_field_list_new("region", g_strdup("Region (frequency plan)"));
@@ -1739,6 +1783,7 @@ void mt_request_lora_region_config(MeshtasticAccount *mta)
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, mta->config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -1805,8 +1850,7 @@ void mt_save_device_config(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_device_config(cf->mta, mb->id, config->payload_variant.device);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_device_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Config config)
@@ -1896,6 +1940,7 @@ void mt_request_device_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshta
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, &config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -1963,8 +2008,7 @@ void mt_save_position_config(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_position_config(cf->mta, mb->id, config->payload_variant.position);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_position_config_(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Config config)
@@ -2030,6 +2074,7 @@ void mt_request_position_config_(MeshtasticAccount *mta, PurpleBuddy *buddy, mes
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, &config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -2072,8 +2117,7 @@ void mt_save_network_config(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_network_config(cf->mta, mb->id, config->payload_variant.network);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_network_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Config config)
@@ -2110,6 +2154,7 @@ void mt_request_network_config(MeshtasticAccount *mta, PurpleBuddy *buddy, mesht
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, &config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -2154,8 +2199,7 @@ void mt_save_bluetooth_config(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_bluetooth_config(cf->mta, mb->id, config->payload_variant.bluetooth);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_bluetooth_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Config config)
@@ -2194,6 +2238,7 @@ void mt_request_bluetooth_config(MeshtasticAccount *mta, PurpleBuddy *buddy, mes
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, &config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -2247,8 +2292,7 @@ void mt_save_security_config(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_security_config(cf->mta, mb->id, config->payload_variant.security);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_security_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Config config)
@@ -2294,6 +2338,7 @@ void mt_request_security_config(MeshtasticAccount *mta, PurpleBuddy *buddy, mesh
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, &config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -2356,8 +2401,7 @@ void mt_save_power_config(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_power_config(cf->mta, mb->id, config->payload_variant.power);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_power_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Config config)
@@ -2411,6 +2455,7 @@ void mt_request_power_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtas
     con = g_new0(meshtastic_Config, 1);
     memcpy(con, &config, sizeof(meshtastic_Config));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -2465,8 +2510,7 @@ void mt_save_fixed_position(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_fixed_position(cf->mta, mb->id, position);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_fixed_position(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_AdminMessage_session_passkey_t session_passkey)
@@ -2498,6 +2542,7 @@ void mt_request_fixed_position(MeshtasticAccount *mta, PurpleBuddy *buddy, mesht
 
     conf = g_new0(MeshtasticConfigFields, 1);
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = NULL;
@@ -2525,7 +2570,7 @@ void mt_save_channel_config(MeshtasticConfigFields *cf)
     meshtastic_Channel *channel = cf->config;
     MeshtasticBuddy *mb = cf->buddy->proto_data;
     meshtastic_ChannelSettings empty = meshtastic_ChannelSettings_init_zero;
-    PurpleChat *chat = mt_find_blist_chat(cf->mta->account, from_int(channel->index));
+    PurpleChat *chat = mt_find_channel(cf->mta, channel->index);
     size_t psk_size;
     meshtastic_ChannelSettings_psk_t channel_psk = {0};
     char checked_name[sizeof(channel->settings.name)];
@@ -2590,15 +2635,14 @@ void mt_save_channel_config(MeshtasticConfigFields *cf)
         pospre = purple_request_field_list_get_data(position_precision, (const char *)selected_position_precision->data);
         channel->settings.has_module_settings = true;
         channel->settings.module_settings.position_precision = to_int(pospre);
-        if (cf->mta->me->id == mb->id)
+        if (cf->mta->id == mb->id)
         {
             mt_handle_channel(cf->mta, channel);
         }
     }
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_channel_config(cf->mta, mb->id, *channel);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_channel_config_(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_Channel channel)
@@ -2664,6 +2708,7 @@ void mt_request_channel_config_(MeshtasticAccount *mta, PurpleBuddy *buddy, mesh
     con = g_new0(meshtastic_Channel, 1);
     memcpy(con, &channel, sizeof(meshtastic_Channel));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -2736,8 +2781,7 @@ void mt_save_mqtt_module(MeshtasticConfigFields *cf)
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_mqtt_module_config(cf->mta, mb->id, mqtt);
-    g_free(cf->config);
-    g_free(cf);
+    mt_config_fields_free(cf);
 }
 
 void mt_request_mqtt_module(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtastic_ModuleConfig module)
@@ -2831,6 +2875,7 @@ void mt_request_mqtt_module(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtast
     con = g_new0(meshtastic_ModuleConfig, 1);
     memcpy(con, &module, sizeof(meshtastic_ModuleConfig));
     conf->mta = mta;
+    mta->dialogs = g_list_prepend(mta->dialogs, conf);
     conf->fields = fields;
     conf->buddy = buddy;
     conf->config = con;
@@ -2990,7 +3035,7 @@ static void mt_channel_config_received(MeshtasticAccount *mta, meshtastic_MeshPa
     purple_debug_info(PROTO_NAME, "Channel Config received\n");
     stream = pb_istream_from_buffer(packet->decoded.payload.bytes, packet->decoded.payload.size);
     if (!pb_decode(&stream, meshtastic_AdminMessage_fields, &admin)) return;
-    buddy = mt_find_blist_buddy(mta->account, mta->me->id);
+    buddy = mt_find_blist_buddy(mta->account, packet->from);
     mt_request_channel_config_(mta, buddy, admin.get_channel_response);
     mta->cb_config = NULL;
     mta->cb_data = NULL;
@@ -3021,7 +3066,7 @@ static void mt_got_passkey_for_nodedb_reset(MeshtasticAccount *mta, meshtastic_M
 {
     if (mt_request_reset_nodedb(mta, packet->from))
     {
-        if (mta->me->id == packet->from)
+        if (mta->id == packet->from)
         {
             mta->cb_routing = &mt_nodedb_reset_complete;
         }
@@ -3037,7 +3082,7 @@ static void mt_got_passkey_for_factory_reset(MeshtasticAccount *mta, meshtastic_
 {
     if (mt_request_factory_reset(mta, packet->from))
     {
-        if (mta->me->id == packet->from)
+        if (mta->id == packet->from)
         {
             mta->cb_routing = &mt_nodedb_reset_complete;
         }
@@ -3074,6 +3119,7 @@ static void mt_config_menu_item(
         return;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     mta->cb_config = callback;
     mta->cb_data = buddy;
@@ -3099,6 +3145,7 @@ static void mt_module_menu_item(
         return;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     mta->cb_config = callback;
     mta->cb_data = buddy;
@@ -3120,6 +3167,7 @@ static void mt_user_config_menu_item(PurpleBlistNode *node, gpointer userdata)
         return;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     mta->cb_config = &mt_user_config_received;
     mta->cb_data = buddy;
@@ -3168,6 +3216,7 @@ static void mt_fixed_position_menu_item(PurpleBlistNode *node, gpointer userdata
         return;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     mta->cb_config = &mt_session_key_for_fixed_position_received;
     mta->cb_data = buddy;
@@ -3233,6 +3282,7 @@ static void mt_buddy_channel_menu_item(PurpleBlistNode *node, gpointer userdata)
         return;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     mta->cb_config = &mt_channel_config_received;
     mta->cb_data = buddy;
@@ -3254,6 +3304,7 @@ static void mt_traceroute_menu_item(PurpleBlistNode *node, gpointer userdata)
         return;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     purple_notify_info(NULL, g_strdup("Traceroute Request"), g_strdup_printf("Traceroute request sent to %s", buddy->alias), "This could take a while ...");
     mt_traceroute_request(mta, mb->id);
@@ -3268,6 +3319,7 @@ static void mt_confirm_reset_nodedb(PurpleBuddy *buddy)
     mb = buddy->proto_data;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     if (!mb)
         return;
@@ -3285,6 +3337,7 @@ static void mt_confirm_factory_reset(PurpleBuddy *buddy)
     mb = buddy->proto_data;
     account = purple_buddy_get_account(buddy);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     if (!mb)
         return;
@@ -3390,10 +3443,11 @@ static void mt_edit_channel_menu_item(PurpleBlistNode *node, gpointer userdata)
     channel_index = to_int(chat_id);
     account = purple_chat_get_account(chat);
     gc = purple_account_get_connection(account);
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     mta->cb_config = &mt_channel_config_received;
     mta->cb_data = chat;
-    mt_request_channel_config(mta, mta->me->id, channel_index);
+    mt_request_channel_config(mta, mta->id, channel_index);
 }
 
 static GList *mt_blist_node_menu(PurpleBlistNode *node)
@@ -3424,11 +3478,12 @@ static GList *mt_blist_node_menu(PurpleBlistNode *node)
         mb = buddy->proto_data;
         account = buddy->account;
         gc = purple_account_get_connection(account);
-        mta = gc->proto_data;
+        if (!gc || !gc->proto_data) return NULL;
+    mta = gc->proto_data;
 
         for (i = 0; i < 8; i++)
         {
-            if ((mta->me->id == mb->id) && (mt_get_channel_name(mta, i, channel_name, sizeof(channel_name))))
+            if ((mta->id == mb->id) && (mt_get_channel_name(mta, i, channel_name, sizeof(channel_name))))
             {
                 channel_items = g_list_append(channel_items, purple_menu_action_new(channel_name, PURPLE_CALLBACK(mt_buddy_channel_menu_item), from_int(i), NULL));
             }
@@ -3486,14 +3541,14 @@ static const char *mt_list_emblem(PurpleBuddy *buddy)
     MeshtasticBuddy *mb = buddy->proto_data;
     PurpleAccount *account = purple_buddy_get_account(buddy);
     PurpleConnection *gc = purple_account_get_connection(account);
-    MeshtasticAccount *mta = gc->proto_data;
+    MeshtasticAccount *mta = gc ? gc->proto_data : NULL;
     int32_t rssi;
     if (!mb)
     {
         return NULL;
     }
 
-    if (mb->id == mta->me->id)
+    if (mta && mb->id == mta->id)
     {
         return "founder";
     }
@@ -3584,6 +3639,7 @@ static void mt_login(PurpleAccount *account)
     if (connection_type < 0 || mt_connect(mta, port, connection_type) != 0)
     {
         g_free(port);
+        mt_close_transport(mta);
         purple_connection_error_reason(gc, PURPLE_CONNECTION_ERROR_NETWORK_ERROR, "Failed to connect");
         return;
     }
@@ -3609,23 +3665,41 @@ static void mt_login(PurpleAccount *account)
 static void mt_close(PurpleConnection *gc)
 {
     MeshtasticAccount *mta = gc->proto_data;
-    purple_timeout_remove(mta->mt_status_update_timeout);
-    purple_timeout_remove(mta->mt_heartbeat_timeout);
-#ifdef _WIN32
-    if (mta->handle != INVALID_HANDLE_VALUE)
-    {
-        purple_timeout_remove(mta->mt_handle_timeout);
-        CloseHandle(mta->handle);
+    PurpleBlistNode *node;
+    if (!mta) return;
+    if (mta->mt_initial_config_timeout) purple_timeout_remove(mta->mt_initial_config_timeout);
+    if (mta->mt_status_update_timeout) purple_timeout_remove(mta->mt_status_update_timeout);
+    if (mta->mt_heartbeat_timeout) purple_timeout_remove(mta->mt_heartbeat_timeout);
+    purple_request_close_with_handle(gc);
+    while (mta->dialogs) mt_config_fields_free(mta->dialogs->data);
+    mt_close_transport(mta);
+    /* Buddy owns proto_data; me is only an alias into that data. */
+    mta->me = NULL;
+    for (node = purple_blist_get_root(); node; node = purple_blist_node_next(node, TRUE)) {
+        if (PURPLE_BLIST_NODE_IS_BUDDY(node)) {
+            PurpleBuddy *buddy = PURPLE_BUDDY(node);
+            if (purple_buddy_get_account(buddy) == mta->account) {
+                g_free(buddy->proto_data);
+                buddy->proto_data = NULL;
+            }
+        }
     }
-#endif
-    if (gc->inpa)
-        purple_input_remove(gc->inpa);
-    close(mta->fd);
+    g_byte_array_free(mta->output, TRUE);
     g_free(mta->config);
     g_free(mta->metadata);
-    g_free(mta->me);
+    memset(mta->session_passkey, 0, sizeof(*mta->session_passkey));
     g_free(mta->session_passkey);
+    gc->proto_data = NULL;
     g_free(mta);
+}
+
+static void mt_buddy_free(PurpleBuddy *buddy)
+{
+    PurpleConnection *gc = purple_account_get_connection(purple_buddy_get_account(buddy));
+    MeshtasticAccount *mta = gc ? gc->proto_data : NULL;
+    if (mta && mta->me == buddy->proto_data) mta->me = NULL;
+    g_free(buddy->proto_data);
+    buddy->proto_data = NULL;
 }
 
 static void mt_send_im_cb(MeshtasticAccount *mta, meshtastic_MeshPacket *packet)
@@ -3683,8 +3757,10 @@ static void mt_get_info(PurpleConnection *gc, const char *username)
     GString *utilization;
     char buffer[100];
 
+    if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
     buddy = purple_find_buddy(mta->account, username);
+    if (!buddy || !buddy->proto_data) return;
     user_info = purple_notify_user_info_new();
     mt_user_info_base(buddy, user_info);
     mb = buddy->proto_data;
@@ -3867,11 +3943,10 @@ void mt_blist_all_offine(PurpleAccount *account)
     PurpleConnection *gc = purple_account_get_connection(account);
     MeshtasticAccount *mta = gc->proto_data;
 
-    for (
-        node = purple_blist_get_root();
-        node != NULL;
-        node = purple_blist_node_next(node, TRUE))
+    PurpleBlistNode *next;
+    for (node = purple_blist_get_root(); node; node = next)
     {
+        next = purple_blist_node_next(node, TRUE);
         if (purple_blist_node_get_type(node) == PURPLE_BLIST_BUDDY_NODE)
         {
             PurpleBuddy *buddy = PURPLE_BUDDY(node);
@@ -3884,9 +3959,8 @@ void mt_blist_all_offine(PurpleAccount *account)
             }
             else
             {
-                if (mb->id != mta->me->id)
+                if (mb->id != mta->id)
                 {
-                    g_free(mb);
                     purple_blist_remove_buddy(buddy);
                 }
             }
@@ -3944,7 +4018,7 @@ static PurplePluginProtocolInfo prpl_info = {
     NULL,                                                      /* alias_buddy */
     NULL,                                                      /* group_buddy */
     NULL,                                                      /* rename_group */
-    NULL,                                                      /* buddy_free */
+    mt_buddy_free,                                             /* buddy_free */
     NULL,                                                      /* convo_closed */
     NULL,                                                      /* normalize */
     NULL,                                                      /* set_buddy_icon */

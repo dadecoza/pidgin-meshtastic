@@ -59,6 +59,7 @@ typedef struct MeshtasticAccount_
     HANDLE handle;
     guint mt_handle_timeout;
 #endif
+    GList *dialogs;
     MtFrameParser parser;
     guint mt_initial_config_timeout;
     guint output_watch;
