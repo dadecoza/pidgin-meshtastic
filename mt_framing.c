@@ -17,8 +17,9 @@ void mt_frame_feed(MtFrameParser *p, const uint8_t *data, size_t length,
         case 3:
             p->length |= b;
             p->used = 0;
-            /* Empty and impossible frames are discarded, then scan for magic. */
+            /* Empty protobufs are valid no-ops; impossible lengths restart scanning. */
             p->state = p->length && p->length <= sizeof p->payload ? 4 : 0;
+            if (!p->length) callback(context, p->payload, 0);
             break;
         case 4:
             p->payload[p->used++] = b;

@@ -58,8 +58,12 @@ typedef struct MeshtasticAccount_
     int fd;
 #ifdef _WIN32
     HANDLE handle;
+    OVERLAPPED serial_read, serial_write;
+    gboolean read_pending, write_pending;
+    uint8_t serial_rx[1024], serial_tx[1024];
     guint mt_handle_timeout;
 #endif
+    PurpleProxyConnectData *connect_data;
     GHashTable *pending;
     GHashTable *passkeys;
     guint pending_timeout;
@@ -91,6 +95,7 @@ typedef struct MeshtasticConfigFields_
     MeshtasticAccount *mta;
     PurpleRequestFields *fields;
     PurpleBuddy *buddy;
+    char *buddy_name;
     void* config;
 } MeshtasticConfigFields;
 

@@ -41,6 +41,7 @@ typedef struct { unsigned count; size_t length; } Frames;
 static void frame(void *context, const uint8_t *payload, size_t length)
 {
     Frames *f = context;
+    if (!length) return;
     g_assert_cmpuint(payload[0], ==, 42);
     f->count++; f->length = length;
 }
