@@ -2,6 +2,7 @@
 #include <string.h>
 #include "mt_safety.h"
 #include "mt_framing.h"
+#include "mt_pending.h"
 static void safety(void)
 {
     char dest[4] = "old";
@@ -72,10 +73,43 @@ static void framing(void)
     g_assert_cmpuint(f.count, ==, 11);
     g_assert_cmpuint(f.length, ==, 2);
 }
+static unsigned destroyed;
+static void destroy_state(gpointer data) { destroyed++; g_free(data); }
+static MtPending *request(uint32_t id, gint64 deadline)
+{
+    MtPending *p = g_new0(MtPending, 1);
+    p->id = id; p->deadline = deadline;
+    p->state = g_malloc0(4); p->destroy_state = destroy_state;
+    return p;
+}
+static void pending(void)
+{
+    GHashTable *registry = mt_pending_new();
+    MtPending *p, *duplicate;
+    GList *expired;
+    destroyed = 0;
+    g_assert_true(mt_pending_add(registry, request(10, 100)));
+    g_assert_true(mt_pending_add(registry, request(20, 200)));
+    duplicate = request(10, 300);
+    g_assert_false(mt_pending_add(registry, duplicate)); mt_pending_free(duplicate);
+    g_assert_cmpuint(mt_pending_id(registry), !=, 0);
+    p = mt_pending_take(registry, 20); g_assert_nonnull(p); mt_pending_free(p);
+    g_assert_null(mt_pending_take(registry, 20));
+    g_assert_null(mt_pending_take(registry, 99));
+    expired = mt_pending_expire(registry, 99); g_assert_null(expired);
+    expired = mt_pending_expire(registry, 100);
+    g_assert_cmpuint(g_list_length(expired), ==, 1);
+    mt_pending_free(expired->data); g_list_free(expired);
+    g_assert_cmpuint(g_hash_table_size(registry), ==, 0);
+    g_assert_true(mt_pending_add(registry, request(30, 300)));
+    g_hash_table_destroy(registry);
+    g_assert_cmpuint(destroyed, ==, 4);
+}
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/core/safety", safety);
     g_test_add_func("/core/framing", framing);
+    g_test_add_func("/core/pending", pending);
     return g_test_run();
 }

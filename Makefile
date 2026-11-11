@@ -29,6 +29,7 @@ meshtastic/connection_status.pb.c \
 $(NANOPB_DIR)/pb_encode.c \
 $(NANOPB_DIR)/pb_decode.c \
 $(NANOPB_DIR)/pb_common.c \
+mt_pending.c \
 mt_framing.c \
 mt_safety.c \
 mtstrings.c \
@@ -57,7 +58,7 @@ install: libmeshtastic.so
 .PHONY: all clean install test test-sanitize
 TEST_FLAGS = -std=c99 -Wall -Wextra -Werror -g $(shell pkg-config --cflags glib-2.0) -I.
 TEST_LIBS = $(shell pkg-config --libs glib-2.0) -lm
-TEST_SRC = tests/test_core.c mt_safety.c mt_framing.c
+TEST_SRC = tests/test_core.c mt_safety.c mt_framing.c mt_pending.c
 
 tests/test_core: $(TEST_SRC) mt_safety.h mt_framing.h
 	$(CC) $(TEST_FLAGS) $(TEST_SRC) -o $@ $(TEST_LIBS)

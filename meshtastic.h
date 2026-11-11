@@ -3,6 +3,7 @@
 
 #include <glib.h>
 #include "mt_framing.h"
+#include "mt_pending.h"
 #include <connection.h>
 #include <account.h>
 
@@ -59,6 +60,9 @@ typedef struct MeshtasticAccount_
     HANDLE handle;
     guint mt_handle_timeout;
 #endif
+    GHashTable *pending;
+    GHashTable *passkeys;
+    guint pending_timeout;
     GList *dialogs;
     MtFrameParser parser;
     guint mt_initial_config_timeout;
