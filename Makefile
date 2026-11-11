@@ -45,29 +45,29 @@ all: libmeshtastic.so
 libmeshtastic.so: $(CSRC) $(wildcard *.h meshtastic/*.h nanopb/*.h)
 	$(CC) $(CPPFLAGS) $(INCLUDE_PATHS) $(CFLAGS) $(CSRC) $(LDFLAGS) -shared -o $@ $(LDLIBS)
 clean:
-	rm -f libmeshtastic.so *.o tests/test_core tests/test_plugin tests/test_core-sanitize tests/test_plugin-sanitize
+	rm -f libmeshtastic.so libmeshtastic.dll pidgin-meshtastic-setup.exe *.o tests/test_core tests/test_plugin tests/test_core-sanitize tests/test_plugin-sanitize
 install: libmeshtastic.so
-	install -d $(DESTDIR)$(PLUGIN_DIR)
-	install -m 644 libmeshtastic.so $(DESTDIR)$(PLUGIN_DIR)
-	install -d $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16
-	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-0.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16
-	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-1.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16
-	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-2.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16
-	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-3.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16
-	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-4.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16
-	install -d $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/16
-	install -m 644 pixmaps/pidgin/protocols/16/meshtastic.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/16/meshtastic.png
-	install -d $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/22
-	install -m 644 pixmaps/pidgin/protocols/22/meshtastic.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/22/meshtastic.png
-	install -d $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/48
-	install -m 644 pixmaps/pidgin/protocols/48/meshtastic.png $(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/48/meshtastic.png
+	install -d "$(DESTDIR)$(PLUGIN_DIR)"
+	install -m 644 libmeshtastic.so "$(DESTDIR)$(PLUGIN_DIR)"
+	install -d "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16"
+	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-0.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16"
+	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-1.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16"
+	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-2.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16"
+	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-3.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16"
+	install -m 644 pixmaps/pidgin/emblems/16/meshtastic-signal-4.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/emblems/16"
+	install -d "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/16"
+	install -m 644 pixmaps/pidgin/protocols/16/meshtastic.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/16/meshtastic.png"
+	install -d "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/22"
+	install -m 644 pixmaps/pidgin/protocols/22/meshtastic.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/22/meshtastic.png"
+	install -d "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/48"
+	install -m 644 pixmaps/pidgin/protocols/48/meshtastic.png "$(DESTDIR)$(DATA_DIR)/pixmaps/pidgin/protocols/48/meshtastic.png"
 
 .PHONY: all clean install test test-sanitize
 TEST_FLAGS = -std=c99 -Wall -Wextra -Werror -g $(shell pkg-config --cflags glib-2.0) -I.
 TEST_LIBS = $(shell pkg-config --libs glib-2.0) -lm
 TEST_SRC = tests/test_core.c mt_safety.c mt_framing.c mt_pending.c
 
-tests/test_core: $(TEST_SRC) mt_safety.h mt_framing.h
+tests/test_core: $(TEST_SRC) mt_safety.h mt_framing.h mt_pending.h
 	$(CC) $(TEST_FLAGS) $(TEST_SRC) -o $@ $(TEST_LIBS)
 
 PLUGIN_TEST_SRC = tests/test_plugin.c $(filter-out meshtastic.c,$(CSRC))

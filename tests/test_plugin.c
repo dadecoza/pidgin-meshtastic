@@ -285,6 +285,36 @@ static void configuration(void)
     purple_request_fields_destroy(fields);
     mt_close(&gc); close(pair[1]);
 }
+static void compatibility(void)
+{
+    PurpleAccount account; PurpleConnection gc;
+    MeshtasticAccount *mta;
+    int pair[2], n;
+    uint8_t bytes[1024];
+    meshtastic_FromRadio response = meshtastic_FromRadio_init_zero;
+    meshtastic_ToRadio request = meshtastic_ToRadio_init_zero;
+    pb_istream_t stream;
+    const uint8_t malformed[] = {0x1a, 0x05, 0x08, 0x01};
+    init(&account, &gc); mta = gc.proto_data;
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), ==, 0);
+    mta->fd = pair[0]; mta->is_socket = TRUE;
+    g_assert_cmpint(mt_request_initial_config(mta), >, 0);
+    n = read(pair[1], bytes, sizeof bytes); g_assert_cmpint(n, >, 4);
+    g_assert_cmpuint(((unsigned)bytes[2] << 8) | bytes[3], ==, (unsigned)n - 4);
+    /* An unknown varint field must not break old-schema decoding. */
+    bytes[n++] = 0xa0; bytes[n++] = 0x06; bytes[n++] = 0x01;
+    stream = pb_istream_from_buffer(bytes + 4, n - 4);
+    g_assert_true(pb_decode(&stream, meshtastic_ToRadio_fields, &request));
+    g_assert_cmpuint(request.want_config_id, ==, mta->config_nonce);
+    response.config_complete_id = mta->config_nonce + 1;
+    mt_handle_config_complete(mta, &response);
+    g_assert_false(mta->got_config);
+    g_assert_cmpuint(g_hash_table_size(mta->pending), ==, 1);
+    mta->id = 123;
+    mt_frame_received(mta, malformed, sizeof malformed);
+    g_assert_cmpuint(mta->id, ==, 123); /* Failed decode cannot apply partial my_info. */
+    mt_close(&gc); close(pair[1]);
+}
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -297,5 +327,6 @@ int main(int argc, char **argv)
     g_test_add_func("/plugin/admin-requests", admin_requests);
     g_test_add_func("/plugin/serial-connection", serial_connection);
     g_test_add_func("/plugin/configuration", configuration);
+    g_test_add_func("/plugin/compatibility", compatibility);
     { int result = g_test_run(); g_hash_table_destroy(sources); return result; }
 }
