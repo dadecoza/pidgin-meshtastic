@@ -131,15 +131,16 @@ static void mt_close_transport(MeshtasticAccount *mta)
     if (mta->mt_handle_timeout) { purple_timeout_remove(mta->mt_handle_timeout); mta->mt_handle_timeout = 0; }
     if (mta->handle != INVALID_HANDLE_VALUE) {
         CancelIo(mta->handle);
-        /* CancelIo marks requests cancelled; wait only for cancellation completion
-         * before releasing their buffers/events, never for radio data. */
-        if (mta->read_pending) { DWORD n; GetOverlappedResult(mta->handle, &mta->serial_read, &n, TRUE); }
-        if (mta->write_pending) { DWORD n; GetOverlappedResult(mta->handle, &mta->serial_write, &n, TRUE); }
-        CloseHandle(mta->handle); mta->handle = INVALID_HANDLE_VALUE;
+        /* Pending OVERLAPPED buffers stay alive until the detached cleanup
+         * timer observes cancellation completion. Never wait on the UI thread. */
+        if (!mta->read_pending && !mta->write_pending) {
+            CloseHandle(mta->handle); mta->handle = INVALID_HANDLE_VALUE;
+        }
     }
-    if (mta->serial_read.hEvent) { CloseHandle(mta->serial_read.hEvent); mta->serial_read.hEvent = NULL; }
-    if (mta->serial_write.hEvent) { CloseHandle(mta->serial_write.hEvent); mta->serial_write.hEvent = NULL; }
-    mta->read_pending = mta->write_pending = FALSE;
+    if (!mta->read_pending && !mta->write_pending) {
+        if (mta->serial_read.hEvent) { CloseHandle(mta->serial_read.hEvent); mta->serial_read.hEvent = NULL; }
+        if (mta->serial_write.hEvent) { CloseHandle(mta->serial_write.hEvent); mta->serial_write.hEvent = NULL; }
+    }
     if (mta->fd >= 0) closesocket(mta->fd);
 #else
     if (mta->fd >= 0) close(mta->fd);
@@ -3921,6 +3922,29 @@ static void mt_login(PurpleAccount *account)
     } else if (result == 0) mt_connected(mta);
 }
 
+#ifdef _WIN32
+/* Sole owner after disconnect, with no libpurple account/connection references.
+ * Completion (including ERROR_OPERATION_ABORTED) releases the retained buffers. */
+static gboolean mt_serial_release(gpointer data)
+{
+    MeshtasticAccount *mta = data;
+    DWORD n;
+    if (mta->read_pending &&
+        (GetOverlappedResult(mta->handle, &mta->serial_read, &n, FALSE) || GetLastError() != ERROR_IO_INCOMPLETE))
+        mta->read_pending = FALSE;
+    if (mta->write_pending &&
+        (GetOverlappedResult(mta->handle, &mta->serial_write, &n, FALSE) || GetLastError() != ERROR_IO_INCOMPLETE))
+        mta->write_pending = FALSE;
+    if (mta->read_pending || mta->write_pending) return TRUE;
+    if (mta->handle != INVALID_HANDLE_VALUE) CloseHandle(mta->handle);
+    if (mta->serial_read.hEvent) CloseHandle(mta->serial_read.hEvent);
+    if (mta->serial_write.hEvent) CloseHandle(mta->serial_write.hEvent);
+    mta->cleanup_timeout = 0;
+    g_free(mta);
+    return FALSE;
+}
+#endif
+
 static void mt_close(PurpleConnection *gc)
 {
     MeshtasticAccount *mta = gc->proto_data;
@@ -3956,6 +3980,14 @@ static void mt_close(PurpleConnection *gc)
     memset(mta->session_passkey, 0, sizeof(*mta->session_passkey));
     g_free(mta->session_passkey);
     gc->proto_data = NULL;
+#ifdef _WIN32
+    if (mta->read_pending || mta->write_pending) {
+        mta->account = NULL;
+        mta->gc = NULL;
+        mta->cleanup_timeout = purple_timeout_add(10, mt_serial_release, mta);
+        return;
+    }
+#endif
     g_free(mta);
 }
 

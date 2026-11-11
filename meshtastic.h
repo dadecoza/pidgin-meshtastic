@@ -60,6 +60,7 @@ typedef struct MeshtasticAccount_
     HANDLE handle;
     OVERLAPPED serial_read, serial_write;
     gboolean read_pending, write_pending;
+    guint cleanup_timeout;
     uint8_t serial_rx[1024], serial_tx[1024];
     guint mt_handle_timeout;
 #endif
