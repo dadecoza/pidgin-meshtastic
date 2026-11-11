@@ -56,6 +56,7 @@ static PurplePlugin *_mt_protocol = NULL;
  *
  */
 typedef struct {
+    meshtastic_PortNum port;
     cb_routing routing;
     cb_config config;
     pb_size_t response_tag;
@@ -451,6 +452,7 @@ int mt_send_packet_to_radio(MeshtasticAccount *mta, meshtastic_MeshPacket packet
         p->deadline = p->created + 120 * G_USEC_PER_SEC;
         p->operation = packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP ?
             (packet.to == UINT32_MAX ? MT_PENDING_CHANNEL : MT_PENDING_DIRECT) : MT_PENDING_ADMIN;
+        state->port = packet.decoded.portnum;
         state->routing = mta->cb_routing;
         state->config = mta->cb_config;
         state->subtype = -1;
@@ -522,11 +524,23 @@ int mt_send_admin(MeshtasticAccount *mta, meshtastic_AdminMessage admin, int32_t
 // Request Data
 int mt_request_initial_config(MeshtasticAccount *mta)
 {
-    int want_config_id = rand() % 0x7FffFFff;
+    MtPending *p = g_new0(MtPending, 1);
+    int result;
     meshtastic_ToRadio toRadio = meshtastic_ToRadio_init_default;
+    if (mta->config_nonce) mt_pending_free(mt_pending_take(mta->pending, mta->config_nonce));
+    p->id = mt_pending_id(mta->pending);
+    p->operation = MT_PENDING_SYNC;
+    p->created = g_get_monotonic_time(); p->deadline = p->created + 120 * G_USEC_PER_SEC;
+    mta->config_nonce = p->id;
+    if (!mt_pending_add(mta->pending, p)) { mt_pending_free(p); mta->config_nonce = 0; return -1; }
     toRadio.which_payload_variant = meshtastic_ToRadio_want_config_id_tag;
-    toRadio.want_config_id = want_config_id;
-    return mt_send_to_radio(mta, toRadio);
+    toRadio.want_config_id = mta->config_nonce;
+    result = mt_send_to_radio(mta, toRadio);
+    if (result < 0) {
+        mt_pending_free(mt_pending_take(mta->pending, mta->config_nonce));
+        mta->config_nonce = 0;
+    }
+    return result;
 }
 
 static gboolean mt_request_initial_config_timed(MeshtasticAccount *mta)
@@ -1157,10 +1171,11 @@ void mt_handle_routing_app(MeshtasticAccount *mta, meshtastic_MeshPacket *packet
     MtRequestState *state;
     if (!mt_routing_from_packet(packet, &routing)) return;
     p = g_hash_table_lookup(mta->pending, GUINT_TO_POINTER(packet->decoded.request_id));
-    if (!p) return;
+    if (!p || p->operation == MT_PENDING_SYNC) return;
     state = p->state;
     /* A routing success for a query is not the requested admin response. */
-    if (routing.error_reason == meshtastic_Routing_Error_NONE && state->response_tag) return;
+    if (routing.error_reason == meshtastic_Routing_Error_NONE &&
+        (state->response_tag || state->port == meshtastic_PortNum_TRACEROUTE_APP)) return;
     /* A relay ACK is not end-to-end delivery. Leave the request pending. */
     if (!routing.error_reason && p->destination != UINT32_MAX && packet->from != p->destination) return;
     p = mt_pending_take(mta->pending, p->id);
@@ -1182,7 +1197,7 @@ void mt_handle_admin_app(MeshtasticAccount *mta, meshtastic_MeshPacket *packet)
     MtRequestState *state;
     if (!pb_decode(&stream, meshtastic_AdminMessage_fields, &admin)) return;
     p = g_hash_table_lookup(mta->pending, GUINT_TO_POINTER(packet->decoded.request_id));
-    if (!p || packet->from != p->destination) return;
+    if (!p || p->operation == MT_PENDING_SYNC || packet->from != p->destination) return;
     state = p->state;
     if (!state->response_tag || admin.which_payload_variant != state->response_tag) return;
     if (state->response_tag == meshtastic_AdminMessage_get_channel_response_tag &&
@@ -1246,6 +1261,12 @@ void mt_handle_traceroute_app(MeshtasticAccount *mta, meshtastic_MeshPacket *pac
     status = pb_decode(&stream, meshtastic_RouteDiscovery_fields, &discovery);
     if (!status)
         return;
+    {
+        MtPending *p = g_hash_table_lookup(mta->pending, GUINT_TO_POINTER(packet->decoded.request_id));
+        MtRequestState *state = p ? p->state : NULL;
+        if (p && state && p->destination == packet->from && state->port == meshtastic_PortNum_TRACEROUTE_APP)
+            mt_pending_free(mt_pending_take(mta->pending, p->id));
+    }
     target_buddy = mt_find_blist_buddy(mta->account, packet->from);
     if (!target_buddy || !mta->me) return;
     info = purple_notify_user_info_new();
@@ -1365,7 +1386,12 @@ void mt_handle_config(MeshtasticAccount *mta, meshtastic_Config *config)
 
 void mt_handle_config_complete(MeshtasticAccount *mta, meshtastic_FromRadio *fromRadio)
 {
-    (void)fromRadio;
+    MtPending *p;
+    if (!mta->config_nonce || fromRadio->config_complete_id != mta->config_nonce) return;
+    p = mt_pending_take(mta->pending, mta->config_nonce);
+    mta->config_nonce = 0;
+    if (!p) return;
+    mt_pending_free(p);
     mta->got_config = 1;
     mta->cb_config = &mt_set_time;
     mt_request_session_key(mta, mta->id);

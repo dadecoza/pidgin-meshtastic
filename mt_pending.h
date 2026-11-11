@@ -2,7 +2,7 @@
 #define MT_PENDING_H
 #include <glib.h>
 #include <stdint.h>
-typedef enum { MT_PENDING_DIRECT, MT_PENDING_CHANNEL, MT_PENDING_ADMIN } MtOperation;
+typedef enum { MT_PENDING_DIRECT, MT_PENDING_CHANNEL, MT_PENDING_ADMIN, MT_PENDING_SYNC } MtOperation;
 typedef struct {
     uint32_t id, destination, channel;
     MtOperation operation;

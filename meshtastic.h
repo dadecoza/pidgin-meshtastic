@@ -77,6 +77,7 @@ typedef struct MeshtasticAccount_
     uint16_t protobuf_size;
     uint16_t protobuf_remaining;
     uint32_t id;
+    uint32_t config_nonce;
     meshtastic_Config *config;
     meshtastic_DeviceMetadata *metadata;
     guint mt_status_update_timeout;
