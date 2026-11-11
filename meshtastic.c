@@ -838,6 +838,34 @@ static gchar *from_int(guint64 id)
     return g_strdup_printf("%" G_GUINT64_FORMAT, id);
 }
 
+/* Numeric list/menu values are interned, bounded by the form's enum ranges. */
+static const char *mt_number_label(guint64 number)
+{
+    char buffer[32];
+    g_snprintf(buffer, sizeof(buffer), "%" G_GUINT64_FORMAT, number);
+    return g_intern_string(buffer);
+}
+
+static void mt_info_pair_take(PurpleNotifyUserInfo *info, const char *label, char *value)
+{
+    purple_notify_user_info_add_pair(info, label, value);
+    g_free(value);
+}
+
+static PurpleRequestField *mt_key_field(const char *id, const char *label,
+    const uint8_t *bytes, size_t size, size_t capacity)
+{
+    char *encoded;
+    PurpleRequestField *field;
+    if (size > capacity) size = 0;
+    encoded = g_base64_encode(bytes, size);
+    field = purple_request_field_string_new(id, label, encoded, FALSE);
+    purple_request_field_string_set_masked(field, TRUE);
+    memset(encoded, 0, strlen(encoded));
+    g_free(encoded);
+    return field;
+}
+
 void mt_join_room(MeshtasticAccount *mta, PurpleConvChat *chat)
 {
     if (!mta->me) return;
@@ -890,7 +918,7 @@ void mt_update_presence(MeshtasticAccount *mta, PurpleBuddy *buddy)
     if (!mb)
         return;
     presence = purple_buddy_get_presence(buddy);
-    active = ((time(NULL) - AWAY_TIME) < mb->last_heard);
+    active = ((gint64)time(NULL) - AWAY_TIME < (gint64)mb->last_heard);
     if (active && !purple_presence_is_status_active(presence, purple_primitive_get_id_from_type(PURPLE_STATUS_AVAILABLE)))
     {
         purple_prpl_got_user_status(mta->account, buddy->name, purple_primitive_get_id_from_type(PURPLE_STATUS_AVAILABLE), NULL);
@@ -950,8 +978,6 @@ PurpleBuddy *mt_add_meshtastic_buddy(MeshtasticAccount *mta, uint32_t id, meshta
         !g_utf8_validate(user.short_name, -1, NULL)) return NULL;
     buddy = purple_find_buddy(account, user.id);
     MeshtasticBuddy *mb;
-    meshtastic_MeshPacket meshPacket = meshtastic_MeshPacket_init_default;
-    meshtastic_NodeInfo nodeInfo = meshtastic_NodeInfo_init_default;
 
     purple_debug_info(PROTO_NAME, "Adding new buddy %s\n", user.long_name);
     if (buddy)
@@ -961,10 +987,7 @@ PurpleBuddy *mt_add_meshtastic_buddy(MeshtasticAccount *mta, uint32_t id, meshta
         if (!mb) mb = g_new0(MeshtasticBuddy, 1);
         mb->user = user;
         mb->id = id;
-        mb->last_heard = 0;
         buddy->proto_data = mb;
-        memcpy(&mb->packet, &meshPacket, sizeof(meshtastic_MeshPacket));
-        memcpy(&mb->info, &nodeInfo, sizeof(meshtastic_NodeInfo));
     }
     else
     {
@@ -1218,6 +1241,7 @@ void mt_handle_traceroute_app(MeshtasticAccount *mta, meshtastic_MeshPacket *pac
     int i;
     PurpleBuddy *buddy;
     PurpleBuddy *target_buddy;
+    char title[128];
     stream = pb_istream_from_buffer(packet->decoded.payload.bytes, packet->decoded.payload.size);
     status = pb_decode(&stream, meshtastic_RouteDiscovery_fields, &discovery);
     if (!status)
@@ -1225,36 +1249,38 @@ void mt_handle_traceroute_app(MeshtasticAccount *mta, meshtastic_MeshPacket *pac
     target_buddy = mt_find_blist_buddy(mta->account, packet->from);
     if (!target_buddy || !mta->me) return;
     info = purple_notify_user_info_new();
-    purple_notify_user_info_add_section_header(info, g_strdup_printf("Path towards %s", target_buddy->alias));
-    purple_notify_user_info_add_pair(info, g_strdup_printf("%d", 1), mta->me->user.long_name);
+    g_snprintf(title, sizeof(title), "Path towards %s", purple_buddy_get_alias(target_buddy));
+    purple_notify_user_info_add_section_header(info, title);
+    purple_notify_user_info_add_pair(info, "1", mta->me->user.long_name);
     for (i = 0; i < discovery.route_count; i++)
     {
         buddy = mt_find_blist_buddy(mta->account, discovery.route[i]);
         if (buddy)
         {
-            purple_notify_user_info_add_pair(info, g_strdup_printf("%d", i + 2), buddy->alias);
+            purple_notify_user_info_add_pair(info, mt_number_label(i + 2), buddy->alias);
         }
         else
         {
-            purple_notify_user_info_add_pair(info, g_strdup_printf("%d", i + 2), "Unknown");
+            purple_notify_user_info_add_pair(info, mt_number_label(i + 2), "Unknown");
         }
     }
-    purple_notify_user_info_add_pair(info, g_strdup_printf("%d", i + 2), target_buddy->alias);
-    purple_notify_user_info_add_section_header(info, g_strdup_printf("Return path from %s", target_buddy->alias));
-    purple_notify_user_info_add_pair(info, g_strdup_printf("%d", 1), target_buddy->alias);
+    purple_notify_user_info_add_pair(info, mt_number_label(i + 2), target_buddy->alias);
+    g_snprintf(title, sizeof(title), "Return path from %s", purple_buddy_get_alias(target_buddy));
+    purple_notify_user_info_add_section_header(info, title);
+    purple_notify_user_info_add_pair(info, "1", target_buddy->alias);
     for (i = 0; i < discovery.route_back_count; i++)
     {
         buddy = mt_find_blist_buddy(mta->account, discovery.route_back[i]);
         if (buddy)
         {
-            purple_notify_user_info_add_pair(info, g_strdup_printf("%d", i + 2), buddy->alias);
+            purple_notify_user_info_add_pair(info, mt_number_label(i + 2), buddy->alias);
         }
         else
         {
-            purple_notify_user_info_add_pair(info, g_strdup_printf("%d", i + 2), "Unknown");
+            purple_notify_user_info_add_pair(info, mt_number_label(i + 2), "Unknown");
         }
     }
-    purple_notify_user_info_add_pair(info, g_strdup_printf("%d", i + 2), mta->me->user.long_name);
+    purple_notify_user_info_add_pair(info, mt_number_label(i + 2), mta->me->user.long_name);
     purple_notify_userinfo(mta->gc, target_buddy->alias, info, NULL, NULL);
 }
 
@@ -1661,11 +1687,11 @@ void mt_user_info_base(PurpleBuddy *buddy, PurpleNotifyUserInfo *user_info)
 
     if (mb->info.hops_away)
     {
-        purple_notify_user_info_add_pair(user_info, "Hops away", g_strdup_printf("%d", mb->info.hops_away));
+        mt_info_pair_take(user_info, "Hops away", g_strdup_printf("%d", mb->info.hops_away));
     }
     else
     {
-        purple_notify_user_info_add_pair(user_info, "Hops away", g_strdup_printf("Direct"));
+        mt_info_pair_take(user_info, "Hops away", g_strdup_printf("Direct"));
     }
 
     // Distance
@@ -1681,13 +1707,13 @@ void mt_user_info_base(PurpleBuddy *buddy, PurpleNotifyUserInfo *user_info)
         lat2 = mb->info.position.latitude_i * 1e-7;
         lon2 = mb->info.position.longitude_i * 1e-7;
         distance = haversine(lat1, lon1, lat2, lon2);
-        purple_notify_user_info_add_pair(user_info, "Distance away", g_strdup_printf("%.2fkm", distance));
+        mt_info_pair_take(user_info, "Distance away", g_strdup_printf("%.2fkm", distance));
     }
 
     if (mb->last_heard)
     {
         seconds_to_days_str(time(NULL) - mb->last_heard, buffer, sizeof(buffer));
-        purple_notify_user_info_add_pair(user_info, "Seen", g_strdup_printf("%s ago", buffer));
+        mt_info_pair_take(user_info, "Seen", g_strdup_printf("%s ago", buffer));
     }
 }
 /**
@@ -1717,6 +1743,12 @@ static void mt_invalid_config(MeshtasticConfigFields *cf)
     mt_cancel_cb(cf, NULL);
 }
 
+static const char *mt_form_string(PurpleRequestFields *fields, const char *id)
+{
+    const char *value = purple_request_fields_get_string(fields, id);
+    return value ? value : "";
+}
+
 /* Validate the whole form before changing its private configuration copy. */
 static gboolean mt_validate_config_fields(MeshtasticConfigFields *cf)
 {
@@ -1731,11 +1763,11 @@ static gboolean mt_validate_config_fields(MeshtasticConfigFields *cf)
             PurpleRequestField *f = field->data;
             const char *id = purple_request_field_get_id(f);
             if (purple_request_field_get_type(f) == PURPLE_REQUEST_FIELD_LIST &&
-                !purple_request_field_list_get_multi_select(f) && !purple_request_field_list_get_selected(f)) return FALSE;
+                strcmp(id, "tzdef") && !purple_request_field_list_get_multi_select(f) && !purple_request_field_list_get_selected(f)) return FALSE;
             if (purple_request_field_get_type(f) == PURPLE_REQUEST_FIELD_INTEGER) {
                 int n = purple_request_field_int_get_value(f);
                 if (strcmp(id, "altitude") && n < 0) return FALSE;
-                if (!strcmp(id, "fixed_pin") && (n < 100000 || n > 999999)) return FALSE;
+                if (!strcmp(id, "fixed_pin") && (n < 0 || n > 999999)) return FALSE;
             }
         }
     }
@@ -1748,8 +1780,8 @@ void mt_save_user_config(MeshtasticConfigFields *cf)
     if (!mt_validate_config_fields(cf)) { mt_invalid_config(cf); return; }
     meshtastic_User *user = cf->config;
     MeshtasticBuddy *mb = cf->buddy->proto_data;
-    if (!mt_copy_string(user->long_name, sizeof(user->long_name), purple_request_fields_get_string(cf->fields, "long_name"))) { mt_invalid_config(cf); return; }
-    if (!mt_copy_string(user->short_name, sizeof(user->short_name), purple_request_fields_get_string(cf->fields, "short_name"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(user->long_name, sizeof(user->long_name), mt_form_string(cf->fields, "long_name"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(user->short_name, sizeof(user->short_name), mt_form_string(cf->fields, "short_name"))) { mt_invalid_config(cf); return; }
     cf->mta->cb_routing = &mt_acknowledge_cb;
     mt_set_owner_config(cf->mta, mb->id, *user);
     mt_config_fields_free(cf);
@@ -1865,7 +1897,7 @@ void mt_request_lora_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtast
     purple_request_field_list_set_multi_select(region, FALSE);
     for (i = 1; i < 22; i++)
     {
-        purple_request_field_list_add(region, mt_lookup_region(i), from_int(i));
+        purple_request_field_list_add(region, mt_lookup_region(i), (gpointer)mt_number_label(i));
     }
     purple_request_field_list_add_selected(region, mt_lookup_region(config.payload_variant.lora.region));
     purple_request_field_group_add_field(lora_config, region);
@@ -1875,7 +1907,7 @@ void mt_request_lora_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtast
     purple_request_field_list_set_multi_select(modem_preset, FALSE);
     for (i = 0; i < 9; i++)
     {
-        purple_request_field_list_add(modem_preset, mt_lookup_modem_preset(i), from_int(i));
+        purple_request_field_list_add(modem_preset, mt_lookup_modem_preset(i), (gpointer)mt_number_label(i));
     }
     purple_request_field_list_add_selected(modem_preset, mt_lookup_modem_preset(config.payload_variant.lora.modem_preset));
     purple_request_field_group_add_field(lora_config, modem_preset);
@@ -1885,9 +1917,9 @@ void mt_request_lora_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtast
     purple_request_field_list_set_multi_select(hop_limit, FALSE);
     for (i = 1; i < 8; i++)
     {
-        purple_request_field_list_add(hop_limit, from_int(i), from_int(i));
+        purple_request_field_list_add(hop_limit, mt_number_label(i), (gpointer)mt_number_label(i));
     }
-    purple_request_field_list_add_selected(hop_limit, from_int(config.payload_variant.lora.hop_limit));
+    purple_request_field_list_add_selected(hop_limit, mt_number_label(config.payload_variant.lora.hop_limit));
     purple_request_field_group_add_field(lora_config, hop_limit);
 
     // allow MQTT
@@ -1961,7 +1993,7 @@ void mt_request_lora_region_config(MeshtasticAccount *mta)
     purple_request_field_list_set_multi_select(region, FALSE);
     for (i = 1; i < 22; i++)
     {
-        purple_request_field_list_add(region, mt_lookup_region(i), from_int(i));
+        purple_request_field_list_add(region, mt_lookup_region(i), (gpointer)mt_number_label(i));
     }
     purple_request_field_list_add_selected(region, mt_lookup_region(meshtastic_Config_LoRaConfig_RegionCode_US));
     purple_request_field_group_add_field(lora_config, region);
@@ -2063,7 +2095,7 @@ void mt_request_device_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshta
     purple_request_field_list_set_multi_select(role, FALSE);
     for (i = 0; i < 11; i++)
     {
-        purple_request_field_list_add(role, mt_lookup_role(i), from_int(i));
+        purple_request_field_list_add(role, mt_lookup_role(i), (gpointer)mt_number_label(i));
     }
     purple_request_field_list_add_selected(role, mt_lookup_role(config.payload_variant.device.role));
     purple_request_field_group_add_field(device_config, role);
@@ -2073,7 +2105,7 @@ void mt_request_device_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshta
     purple_request_field_list_set_multi_select(rebroadcast_mode, FALSE);
     for (i = 0; i < 6; i++)
     {
-        purple_request_field_list_add(rebroadcast_mode, mt_lookup_rebroadcast_mode(i), from_int(i));
+        purple_request_field_list_add(rebroadcast_mode, mt_lookup_rebroadcast_mode(i), (gpointer)mt_number_label(i));
     }
     purple_request_field_list_add_selected(rebroadcast_mode, mt_lookup_rebroadcast_mode(config.payload_variant.device.rebroadcast_mode));
     purple_request_field_group_add_field(device_config, rebroadcast_mode);
@@ -2081,12 +2113,12 @@ void mt_request_device_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshta
     // Rebroadcast Interval
     node_info_broadcast_secs = purple_request_field_list_new("node_info_broadcast_secs", "Node info broadcast interval");
     purple_request_field_list_set_multi_select(node_info_broadcast_secs, FALSE);
-    purple_request_field_list_add(node_info_broadcast_secs, "1 Hour", from_int(3600));
-    purple_request_field_list_add(node_info_broadcast_secs, "2 Hours", from_int(7200));
-    purple_request_field_list_add(node_info_broadcast_secs, "4 Hours", from_int(14400));
-    purple_request_field_list_add(node_info_broadcast_secs, "6 Hours", from_int(21600));
-    purple_request_field_list_add(node_info_broadcast_secs, "12 Hours", from_int(43200));
-    purple_request_field_list_add(node_info_broadcast_secs, "24 Hours", from_int(86400));
+    purple_request_field_list_add(node_info_broadcast_secs, "1 Hour", (gpointer)mt_number_label(3600));
+    purple_request_field_list_add(node_info_broadcast_secs, "2 Hours", (gpointer)mt_number_label(7200));
+    purple_request_field_list_add(node_info_broadcast_secs, "4 Hours", (gpointer)mt_number_label(14400));
+    purple_request_field_list_add(node_info_broadcast_secs, "6 Hours", (gpointer)mt_number_label(21600));
+    purple_request_field_list_add(node_info_broadcast_secs, "12 Hours", (gpointer)mt_number_label(43200));
+    purple_request_field_list_add(node_info_broadcast_secs, "24 Hours", (gpointer)mt_number_label(86400));
 
     if (config.payload_variant.device.node_info_broadcast_secs <= 3600)
         purple_request_field_list_add_selected(node_info_broadcast_secs, "1 Hour");
@@ -2110,14 +2142,13 @@ void mt_request_device_config(MeshtasticAccount *mta, PurpleBuddy *buddy, meshta
     tzdefs = mt_lookup_timezones();
     for (elem = tzdefs; elem; elem = elem->next)
     {
-        purple_request_field_list_add(tzdef, elem->data, elem->data);
+        purple_request_field_list_add(tzdef, elem->data, (gpointer)g_intern_string(elem->data));
         if (strcmp(config.payload_variant.device.tzdef, elem->data) == 0)
         {
             purple_request_field_list_add_selected(tzdef, config.payload_variant.device.tzdef);
         }
     }
     purple_request_field_group_add_field(device_config, tzdef);
-    g_list_free(elem);
     g_list_free(tzdefs);
 
     // Heartbeat LED
@@ -2181,6 +2212,9 @@ void mt_save_position_config(MeshtasticConfigFields *cf)
 
     // GPS Enabled
     config->payload_variant.position.gps_enabled = purple_request_fields_get_bool(cf->fields, "gps_enabled");
+
+    config->payload_variant.position.gps_mode = config->payload_variant.position.gps_enabled ?
+        meshtastic_Config_PositionConfig_GpsMode_ENABLED : meshtastic_Config_PositionConfig_GpsMode_DISABLED;
 
     // GPS Update Interval
     config->payload_variant.position.gps_update_interval = purple_request_fields_get_integer(cf->fields, "gps_update_interval");
@@ -2253,7 +2287,7 @@ void mt_request_position_config_(MeshtasticAccount *mta, PurpleBuddy *buddy, mes
     purple_request_field_list_set_multi_select(position_flags, TRUE);
     for (i = 0; i < 10; i++)
     {
-        purple_request_field_list_add(position_flags, mt_lookup_position_flags(pow(2, i)), from_int(pow(2, i)));
+        purple_request_field_list_add(position_flags, mt_lookup_position_flags(pow(2, i)), (gpointer)mt_number_label(pow(2, i)));
         if (config.payload_variant.position.position_flags & (uint32_t)pow(2, i))
         {
             purple_request_field_list_add_selected(position_flags, mt_lookup_position_flags(pow(2, i)));
@@ -2304,10 +2338,10 @@ void mt_save_network_config(MeshtasticConfigFields *cf)
     config->payload_variant.network.wifi_enabled = purple_request_fields_get_bool(cf->fields, "wifi_enabled");
 
     // WiFi SSID
-    if (!mt_copy_string(config->payload_variant.network.wifi_ssid, sizeof(config->payload_variant.network.wifi_ssid), purple_request_fields_get_string(cf->fields, "wifi_ssid"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(config->payload_variant.network.wifi_ssid, sizeof(config->payload_variant.network.wifi_ssid), mt_form_string(cf->fields, "wifi_ssid"))) { mt_invalid_config(cf); return; }
 
     // WiFi PSK
-    if (!mt_copy_string(config->payload_variant.network.wifi_psk, sizeof(config->payload_variant.network.wifi_psk), purple_request_fields_get_string(cf->fields, "wifi_psk"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(config->payload_variant.network.wifi_psk, sizeof(config->payload_variant.network.wifi_psk), mt_form_string(cf->fields, "wifi_psk"))) { mt_invalid_config(cf); return; }
 
     mb = cf->buddy->proto_data;
     cf->mta->cb_routing = &mt_acknowledge_cb;
@@ -2419,7 +2453,7 @@ void mt_request_bluetooth_config(MeshtasticAccount *mta, PurpleBuddy *buddy, mes
     purple_request_field_list_set_multi_select(mode, FALSE);
     for (i = 0; i < 3; i++)
     {
-        purple_request_field_list_add(mode, mt_lookup_pairing_mode(i), from_int(i));
+        purple_request_field_list_add(mode, mt_lookup_pairing_mode(i), (gpointer)mt_number_label(i));
     }
     purple_request_field_list_add_selected(mode, mt_lookup_pairing_mode(config.payload_variant.bluetooth.mode));
     purple_request_field_group_add_field(group, mode);
@@ -2471,16 +2505,16 @@ void mt_save_security_config(MeshtasticConfigFields *cf)
     const char *names[] = {"primary_admin_key", "secondary_admin_key", "tertiary_admin_key"};
     const char *encoded;
     unsigned i;
-    encoded = purple_request_fields_get_string(cf->fields, "public_key");
+    encoded = mt_form_string(cf->fields, "public_key");
     if (!mt_decode_key(encoded ? encoded : "", security.public_key.bytes, sizeof(security.public_key.bytes), &size, FALSE)) { mt_invalid_config(cf); return; }
     security.public_key.size = size;
-    encoded = purple_request_fields_get_string(cf->fields, "private_key");
+    encoded = mt_form_string(cf->fields, "private_key");
     if (!mt_decode_key(encoded ? encoded : "", security.private_key.bytes, sizeof(security.private_key.bytes), &size, FALSE)) { mt_invalid_config(cf); return; }
     security.private_key.size = size;
     security.admin_key_count = 0;
     memset(security.admin_key, 0, sizeof(security.admin_key));
     for (i = 0; i < G_N_ELEMENTS(security.admin_key); ++i) {
-        encoded = purple_request_fields_get_string(cf->fields, names[i]);
+        encoded = mt_form_string(cf->fields, names[i]);
         if (!mt_decode_key(encoded ? encoded : "", security.admin_key[security.admin_key_count].bytes,
             sizeof(security.admin_key[0].bytes), &size, FALSE)) { mt_invalid_config(cf); return; }
         if (size) security.admin_key[security.admin_key_count++].size = size;
@@ -2511,23 +2545,23 @@ void mt_request_security_config(MeshtasticAccount *mta, PurpleBuddy *buddy, mesh
     meshtastic_Config *con;
 
     // Public Key
-    public_key = purple_request_field_string_new("public_key", "Public key", purple_base64_encode(config.payload_variant.security.public_key.bytes, config.payload_variant.security.public_key.size), FALSE);
+    public_key = mt_key_field("public_key", "Public key", config.payload_variant.security.public_key.bytes, config.payload_variant.security.public_key.size, sizeof(config.payload_variant.security.public_key.bytes));
     purple_request_field_group_add_field(group, public_key);
 
     // Private Key
-    private_key = purple_request_field_string_new("private_key", "Private key", purple_base64_encode(config.payload_variant.security.private_key.bytes, config.payload_variant.security.private_key.size), FALSE);
+    private_key = mt_key_field("private_key", "Private key", config.payload_variant.security.private_key.bytes, config.payload_variant.security.private_key.size, sizeof(config.payload_variant.security.private_key.bytes));
     purple_request_field_group_add_field(group, private_key);
 
     // Primary Admin Key
-    primary_admin_key = purple_request_field_string_new("primary_admin_key", "Primary admin key", purple_base64_encode(config.payload_variant.security.admin_key[0].bytes, config.payload_variant.security.admin_key[0].size), FALSE);
+    primary_admin_key = mt_key_field("primary_admin_key", "Primary admin key", config.payload_variant.security.admin_key[0].bytes, config.payload_variant.security.admin_key[0].size, sizeof(config.payload_variant.security.admin_key[0].bytes));
     purple_request_field_group_add_field(group, primary_admin_key);
 
     // Secondary Admin Key
-    secondary_admin_key = purple_request_field_string_new("secondary_admin_key", "Secondary admin key", purple_base64_encode(config.payload_variant.security.admin_key[1].bytes, config.payload_variant.security.admin_key[1].size), FALSE);
+    secondary_admin_key = mt_key_field("secondary_admin_key", "Secondary admin key", config.payload_variant.security.admin_key[1].bytes, config.payload_variant.security.admin_key[1].size, sizeof(config.payload_variant.security.admin_key[1].bytes));
     purple_request_field_group_add_field(group, secondary_admin_key);
 
     // Tertiary Admin Key
-    tertiary_admin_key = purple_request_field_string_new("tertiary_admin_key", "Tertiary admin key", purple_base64_encode(config.payload_variant.security.admin_key[2].bytes, config.payload_variant.security.admin_key[2].size), FALSE);
+    tertiary_admin_key = mt_key_field("tertiary_admin_key", "Tertiary admin key", config.payload_variant.security.admin_key[2].bytes, config.payload_variant.security.admin_key[2].size, sizeof(config.payload_variant.security.admin_key[2].bytes));
     purple_request_field_group_add_field(group, tertiary_admin_key);
 
     // admin channel enabled
@@ -2582,7 +2616,7 @@ void mt_save_power_config(MeshtasticConfigFields *cf)
     config->payload_variant.power.on_battery_shutdown_after_secs = purple_request_fields_get_integer(cf->fields, "on_battery_shutdown_after_secs");
 
     // ADC Multiplier Override
-    if (!mt_copy_string(buffer, sizeof(buffer), purple_request_fields_get_string(cf->fields, "adc_multiplier_override"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(buffer, sizeof(buffer), mt_form_string(cf->fields, "adc_multiplier_override"))) { mt_invalid_config(cf); return; }
     if (!mt_parse_number(buffer, 0, 100, &tempf)) { mt_invalid_config(cf); return; }
     config->payload_variant.power.adc_multiplier_override = tempf;
 
@@ -2596,7 +2630,7 @@ void mt_save_power_config(MeshtasticConfigFields *cf)
     config->payload_variant.power.min_wake_secs = purple_request_fields_get_integer(cf->fields, "min_wake_secs");
 
     // Device Battery INA2xx Address
-    if (!mt_copy_string(buffer, sizeof(buffer), purple_request_fields_get_string(cf->fields, "device_battery_ina_address"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(buffer, sizeof(buffer), mt_form_string(cf->fields, "device_battery_ina_address"))) { mt_invalid_config(cf); return; }
     errno = 0;
     tempi = strtoul(buffer, &end, 16);
     if (errno || end == buffer || *end || tempi > 0x7f) { mt_invalid_config(cf); return; }
@@ -2694,13 +2728,13 @@ void mt_save_fixed_position(MeshtasticConfigFields *cf)
     meshtastic_Position position = meshtastic_Position_init_default;
 
     // Latitude
-    if (!mt_copy_string(buffer, sizeof(buffer), purple_request_fields_get_string(cf->fields, "latitude_i"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(buffer, sizeof(buffer), mt_form_string(cf->fields, "latitude_i"))) { mt_invalid_config(cf); return; }
     if (!mt_parse_number(buffer, -90, 90, &flat)) { mt_invalid_config(cf); return; }
     position.has_latitude_i = true;
     position.latitude_i = (int32_t)(flat / 1e-7);
 
     // Longitude
-    if (!mt_copy_string(buffer, sizeof(buffer), purple_request_fields_get_string(cf->fields, "longitude_i"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(buffer, sizeof(buffer), mt_form_string(cf->fields, "longitude_i"))) { mt_invalid_config(cf); return; }
     if (!mt_parse_number(buffer, -180, 180, &flon)) { mt_invalid_config(cf); return; }
     position.has_longitude_i = true;
     position.longitude_i = (int32_t)(flon / 1e-7);
@@ -2735,12 +2769,12 @@ void mt_request_fixed_position(MeshtasticAccount *mta, PurpleBuddy *buddy, mesht
 
     // Latitude
     g_snprintf(buffer, sizeof(buffer), "%f", (float)(mb->info.position.latitude_i * 1e-7));
-    latitude_i = purple_request_field_string_new("latitude_i", "Latitude", g_strdup(buffer), FALSE);
+    latitude_i = purple_request_field_string_new("latitude_i", "Latitude", buffer, FALSE);
     purple_request_field_group_add_field(group, latitude_i);
 
     // Longitude
     g_snprintf(buffer, sizeof(buffer), "%f", (float)(mb->info.position.longitude_i * 1e-7));
-    longitude_i = purple_request_field_string_new("longitude_i", "Longitude", g_strdup(buffer), FALSE);
+    longitude_i = purple_request_field_string_new("longitude_i", "Longitude", buffer, FALSE);
     purple_request_field_group_add_field(group, longitude_i);
 
     // Altitude
@@ -2784,9 +2818,9 @@ void mt_save_channel_config(MeshtasticConfigFields *cf)
     size_t psk_size = 0;
     meshtastic_ChannelSettings_psk_t channel_psk = {0};
     char checked_name[sizeof(channel->settings.name)];
-    const char *encoded = purple_request_fields_get_string(cf->fields, "psk");
+    const char *encoded = mt_form_string(cf->fields, "psk");
     if (!purple_request_fields_get_bool(cf->fields, "remove_channel") &&
-        (!mt_copy_string(checked_name, sizeof(checked_name), purple_request_fields_get_string(cf->fields, "name")) ||
+        (!mt_copy_string(checked_name, sizeof(checked_name), mt_form_string(cf->fields, "name")) ||
          !mt_decode_key(encoded ? encoded : "", channel_psk.bytes, sizeof(channel_psk.bytes), &psk_size, TRUE))) { mt_invalid_config(cf); return; }
     PurpleRequestField *position_precision;
     GList *selected_position_precision;
@@ -2818,7 +2852,7 @@ void mt_save_channel_config(MeshtasticConfigFields *cf)
         }
 
         // Name
-        if (!mt_copy_string(channel->settings.name, sizeof(channel->settings.name), purple_request_fields_get_string(cf->fields, "name"))) { mt_invalid_config(cf); return; }
+        if (!mt_copy_string(channel->settings.name, sizeof(channel->settings.name), mt_form_string(cf->fields, "name"))) { mt_invalid_config(cf); return; }
 
         // psk
         channel_psk.size = psk_size;
@@ -2871,7 +2905,7 @@ void mt_request_channel_config_(MeshtasticAccount *mta, PurpleBuddy *buddy, mesh
     purple_request_field_group_add_field(channel_config, name);
 
     // psk
-    psk = purple_request_field_string_new("psk", "Pre-shared key", purple_base64_encode(channel.settings.psk.bytes, channel.settings.psk.size), FALSE);
+    psk = mt_key_field("psk", "Pre-shared key", channel.settings.psk.bytes, channel.settings.psk.size, sizeof(channel.settings.psk.bytes));
     purple_request_field_group_add_field(channel_config, psk);
 
     // uplink enabled
@@ -2915,7 +2949,7 @@ void mt_request_channel_config_(MeshtasticAccount *mta, PurpleBuddy *buddy, mesh
     purple_request_fields(
         mta->gc,                                                           // void *handle,
         channel.settings.name,                                             // const char *title,
-        g_strdup_printf("Channel %d config              ", channel.index), // const char *primary,
+        "Channel configuration", // const char *primary,
         NULL,
         fields,                             // PurpleRequestFields *fields,
         "Save",                   // const char *ok_text,
@@ -2944,13 +2978,13 @@ void mt_save_mqtt_module(MeshtasticConfigFields *cf)
     mqtt.enabled = purple_request_fields_get_bool(cf->fields, "enabled");
 
     // Address
-    if (!mt_copy_string(mqtt.address, sizeof(mqtt.address), purple_request_fields_get_string(cf->fields, "address"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(mqtt.address, sizeof(mqtt.address), mt_form_string(cf->fields, "address"))) { mt_invalid_config(cf); return; }
 
     // Username
-    if (!mt_copy_string(mqtt.username, sizeof(mqtt.username), purple_request_fields_get_string(cf->fields, "username"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(mqtt.username, sizeof(mqtt.username), mt_form_string(cf->fields, "username"))) { mt_invalid_config(cf); return; }
 
     // Password
-    if (!mt_copy_string(mqtt.password, sizeof(mqtt.password), purple_request_fields_get_string(cf->fields, "password"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(mqtt.password, sizeof(mqtt.password), mt_form_string(cf->fields, "password"))) { mt_invalid_config(cf); return; }
 
     // Encryption Enabled
     mqtt.encryption_enabled = purple_request_fields_get_bool(cf->fields, "encryption_enabled");
@@ -2962,7 +2996,7 @@ void mt_save_mqtt_module(MeshtasticConfigFields *cf)
     mqtt.tls_enabled = purple_request_fields_get_bool(cf->fields, "tls_enabled");
 
     // Root topic
-    if (!mt_copy_string(mqtt.root, sizeof(mqtt.root), purple_request_fields_get_string(cf->fields, "root"))) { mt_invalid_config(cf); return; }
+    if (!mt_copy_string(mqtt.root, sizeof(mqtt.root), mt_form_string(cf->fields, "root"))) { mt_invalid_config(cf); return; }
 
     // Proxy Enabled
     mqtt.proxy_to_client_enabled = purple_request_fields_get_bool(cf->fields, "proxy_to_client_enabled");
@@ -3020,6 +3054,7 @@ void mt_request_mqtt_module(MeshtasticAccount *mta, PurpleBuddy *buddy, meshtast
 
     // Password
     password = purple_request_field_string_new("password", "Password", mqtt.password, FALSE);
+    purple_request_field_string_set_masked(password, TRUE);
     purple_request_field_group_add_field(group, password);
     purple_request_field_string_set_masked(password, TRUE);
 
@@ -3497,7 +3532,7 @@ static void mt_traceroute_menu_item(PurpleBlistNode *node, gpointer userdata)
     gc = purple_account_get_connection(account);
     if (!gc || !gc->proto_data) return;
     mta = gc->proto_data;
-    purple_notify_info(NULL, "Traceroute Request", g_strdup_printf("Traceroute request sent to %s", buddy->alias), "This could take a while ...");
+    purple_notify_info(NULL, "Traceroute Request", buddy->alias, "This could take a while ...");
     mt_traceroute_request(mta, mb->id);
 }
 
@@ -3555,7 +3590,7 @@ static void mt_reset_nodedb_menu_item(PurpleBlistNode *node, gpointer userdata)
 
     purple_request_yes_no(
         gc,
-        g_strdup(buddy->alias),
+        buddy->alias,
         "Reset NodeDB",
         "Are you sure?",
         1,
@@ -3577,7 +3612,7 @@ static void mt_factory_reset_menu_item(PurpleBlistNode *node, gpointer userdata)
     gc = purple_account_get_connection(account);
     purple_request_yes_no(
         gc,
-        g_strdup(buddy->alias),
+        buddy->alias,
         "Factory reset",
         "Are you sure?",
         1,
@@ -3611,7 +3646,7 @@ static void mt_reboot_menu_item(PurpleBlistNode *node, gpointer userdata)
     gc = purple_account_get_connection(account);
     purple_request_yes_no(
         gc,
-        g_strdup(buddy->alias),
+        buddy->alias,
         "Reboot Node",
         "Are you sure?",
         1,
@@ -3681,11 +3716,11 @@ static GList *mt_blist_node_menu(PurpleBlistNode *node)
         {
             if ((mta->id == mb->id) && (mt_get_channel_name(mta, i, channel_name, sizeof(channel_name))))
             {
-                channel_items = g_list_append(channel_items, purple_menu_action_new(channel_name, PURPLE_CALLBACK(mt_buddy_channel_menu_item), from_int(i), NULL));
+                channel_items = g_list_append(channel_items, purple_menu_action_new(channel_name, PURPLE_CALLBACK(mt_buddy_channel_menu_item), (gpointer)mt_number_label(i), NULL));
             }
             else
             {
-                channel_items = g_list_append(channel_items, purple_menu_action_new(g_strdup_printf("Channel %d", i), PURPLE_CALLBACK(mt_buddy_channel_menu_item), from_int(i), NULL));
+                channel_items = g_list_append(channel_items, purple_menu_action_new(mt_number_label(i), PURPLE_CALLBACK(mt_buddy_channel_menu_item), (gpointer)mt_number_label(i), NULL));
             }
         }
         config_items = g_list_append(config_items, purple_menu_action_new("User", PURPLE_CALLBACK(mt_user_config_menu_item), NULL, NULL));
@@ -3907,6 +3942,11 @@ static void mt_buddy_free(PurpleBuddy *buddy)
     buddy->proto_data = NULL;
 }
 
+static const char *mt_local_name(MeshtasticAccount *mta)
+{
+    return mta->me ? mta->me->user.id : purple_account_get_username(mta->account);
+}
+
 static void mt_send_im_cb(MeshtasticAccount *mta, meshtastic_MeshPacket *packet)
 {
     PurpleConversation *conversation;
@@ -3928,10 +3968,10 @@ static void mt_send_im_cb(MeshtasticAccount *mta, meshtastic_MeshPacket *packet)
     {
         if (mb && (packet->from != mb->id) && (routing.error_reason == meshtastic_Routing_Error_NONE))
         {
-            purple_conversation_write(conversation, mta->me->user.id, "Acknowledged by another node", PURPLE_MESSAGE_SYSTEM, time(NULL));
+            purple_conversation_write(conversation, mt_local_name(mta), "Acknowledged by another node", PURPLE_MESSAGE_SYSTEM, time(NULL));
             return;
         }
-        purple_conversation_write(conversation, mta->me->user.id, (const char *)message, routing.error_reason ? PURPLE_MESSAGE_ERROR : PURPLE_MESSAGE_SYSTEM, time(NULL));
+        purple_conversation_write(conversation, mt_local_name(mta), (const char *)message, routing.error_reason ? PURPLE_MESSAGE_ERROR : PURPLE_MESSAGE_SYSTEM, time(NULL));
     }
     mta->cb_data = NULL;
     mta->cb_routing = NULL;
@@ -3976,15 +4016,16 @@ static void mt_get_info(PurpleConnection *gc, const char *username)
 
     if (mb->id == mta->id)
     {
-        purple_notify_user_info_prepend_pair(user_info, "Firmware version", g_strdup_printf("%s", mta->metadata->firmware_version));
+        purple_notify_user_info_prepend_pair(user_info, "Firmware version", mta->metadata->firmware_version);
     }
-    purple_notify_user_info_prepend_pair(user_info, "ID", g_strdup_printf("%u", mb->id));
-    purple_notify_user_info_add_pair(user_info, "Role", g_strdup(mt_lookup_role(mb->user.role)));
+    g_snprintf(buffer, sizeof(buffer), "%u", mb->id);
+    purple_notify_user_info_prepend_pair(user_info, "ID", buffer);
+    purple_notify_user_info_add_pair(user_info, "Role", mt_lookup_role(mb->user.role));
 
     if (mb->user.hw_model != 0)
     {
         const char *hw = mt_lookup_hw(mb->user.hw_model);
-        purple_notify_user_info_add_pair(user_info, "Hardware", g_strdup(hw));
+        purple_notify_user_info_add_pair(user_info, "Hardware", hw);
     }
 
     if (mb->info.has_device_metrics)
@@ -3997,12 +4038,12 @@ static void mt_get_info(PurpleConnection *gc, const char *username)
             }
             else
             {
-                purple_notify_user_info_add_pair(user_info, "Battery level", g_strdup_printf("%d%%", mb->info.device_metrics.battery_level));
+                mt_info_pair_take(user_info, "Battery level", g_strdup_printf("%d%%", mb->info.device_metrics.battery_level));
             }
         }
         if (mb->info.device_metrics.has_voltage)
         {
-            purple_notify_user_info_add_pair(user_info, "Battery voltage", g_strdup_printf("%.2fV", mb->info.device_metrics.voltage));
+            mt_info_pair_take(user_info, "Battery voltage", g_strdup_printf("%.2fV", mb->info.device_metrics.voltage));
         }
         if (mb->info.device_metrics.has_channel_utilization)
         {
@@ -4027,7 +4068,7 @@ static void mt_get_info(PurpleConnection *gc, const char *username)
     }
     if (mb->info.device_metrics.has_air_util_tx)
     {
-        purple_notify_user_info_add_pair(user_info, "Air Util Tx", g_strdup_printf("%.2f%%", mb->info.device_metrics.air_util_tx));
+        mt_info_pair_take(user_info, "Air Util Tx", g_strdup_printf("%.2f%%", mb->info.device_metrics.air_util_tx));
     }
     if (mb->info.device_metrics.has_uptime_seconds)
     {
@@ -4035,7 +4076,7 @@ static void mt_get_info(PurpleConnection *gc, const char *username)
         purple_notify_user_info_add_pair(user_info, "Upime", buffer);
     }
 
-    purple_notify_user_info_add_pair(user_info, "Meshtastic Map", g_strdup_printf("<a href=\"https://meshtastic.liamcottle.net/?node_id=%u\">Meshtastic Map</a>", mb->id));
+    mt_info_pair_take(user_info, "Meshtastic Map", g_strdup_printf("<a href=\"https://meshtastic.liamcottle.net/?node_id=%u\">Meshtastic Map</a>", mb->id));
 
     purple_notify_userinfo(gc, username, user_info, NULL, NULL);
 }
@@ -4072,7 +4113,7 @@ static void mt_chat_send_cb(MeshtasticAccount *mta, meshtastic_MeshPacket *packe
         return;
     channel_id = *((int *)mta->cb_data);
     message = routing.error_reason ? mt_lookup_error_reason(routing.error_reason) : "Broadcast acknowledged by the mesh; individual delivery is unknown";
-    serv_got_chat_in(mta->gc, channel_id, mta->me->user.id, routing.error_reason ? PURPLE_MESSAGE_ERROR : PURPLE_MESSAGE_SYSTEM, message, time(NULL));
+    serv_got_chat_in(mta->gc, channel_id, mt_local_name(mta), routing.error_reason ? PURPLE_MESSAGE_ERROR : PURPLE_MESSAGE_SYSTEM, message, time(NULL));
     mta->cb_data = NULL;
     mta->cb_routing = NULL;
 }
@@ -4086,7 +4127,7 @@ static int mt_chat_send(PurpleConnection *gc, int id, const char *message, Purpl
     mta->cb_routing = mt_chat_send_cb;
     result = mt_channel_message(mta, message, id);
     if (result < 0) return -1;
-    serv_got_chat_in(gc, id, mta->me->user.id, PURPLE_MESSAGE_SEND, message, time(NULL));
+    serv_got_chat_in(gc, id, mt_local_name(mta), PURPLE_MESSAGE_SEND, message, time(NULL));
     return 0;
 }
 

@@ -11,5 +11,6 @@ const char *mt_lookup_modem_preset(meshtastic_Config_LoRaConfig_ModemPreset pres
 const char *mt_lookup_position_flags(meshtastic_Config_PositionConfig_PositionFlags flag);
 const char *mt_lookup_rebroadcast_mode(meshtastic_Config_DeviceConfig_RebroadcastMode mode);
 const char *mt_lookup_pairing_mode(meshtastic_Config_BluetoothConfig_PairingMode mode);
-GList *mt_lookup_timezones();
+/* Caller frees the list; elements are borrowed static strings. */
+GList *mt_lookup_timezones(void);
 #endif

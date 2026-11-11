@@ -6,6 +6,7 @@
 static void safety(void)
 {
     char dest[4] = "old";
+    unsigned char too_big[33] = {0};
     unsigned char key[32] = {1}, data[] = {'a', 'b', 'c'};
     size_t size = 99;
     char *encoded, *text;
@@ -23,6 +24,8 @@ static void safety(void)
     encoded = g_base64_encode(key, sizeof key);
     g_assert_false(mt_decode_key(encoded, key, 16, &size, FALSE));
     g_free(encoded);
+    encoded = g_base64_encode(too_big, sizeof too_big);
+    g_assert_false(mt_decode_key(encoded, key, sizeof key, &size, FALSE)); g_free(encoded);
     g_assert_false(mt_decode_key(NULL, key, sizeof key, &size, FALSE));
     g_assert_false(mt_decode_key("YQ==", key, sizeof key, &size, FALSE));
     g_assert_true(mt_decode_key("YQ==", key, sizeof key, &size, TRUE));
@@ -73,6 +76,11 @@ static void framing(void)
     }
     g_assert_cmpuint(f.count, ==, 11);
     g_assert_cmpuint(f.length, ==, 2);
+    {
+        uint8_t max[MT_FRAME_CAPACITY + 4] = {0x94, 0xc3, 2, 0, 42};
+        mt_frame_feed(&p, max, sizeof max, frame, &f);
+        g_assert_cmpuint(f.length, ==, MT_FRAME_CAPACITY);
+    }
 }
 static unsigned destroyed;
 static void destroy_state(gpointer data) { destroyed++; g_free(data); }
