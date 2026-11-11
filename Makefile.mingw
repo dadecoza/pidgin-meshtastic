@@ -4,8 +4,11 @@
 
 include ./nanopb/extra/nanopb.mk
 
-CC ?= gcc
-C_FLAGS = -Wall -Werror -g -O0 -static-libgcc -lm -std=c99
+ifeq ($(origin CC),default)
+CC = i686-w64-mingw32-gcc
+endif
+C_FLAGS ?= -g -O2
+C_FLAGS += -Wall -Wextra -Werror -static-libgcc -std=c99
 
 #  PIDGIN_TREE_TOP := ../pidgin-release-2.x.y
 PIDGIN_TREE_TOP ?= ../pidgin-v2.14.13
@@ -60,8 +63,10 @@ LIBS =	\
 			-lws2_32 \
 			-lpurple
 
-libmeshtastic.dll: $(C_SRC)
-	$(CC) $(C_FLAGS) $(C_SRC) $(LIB_PATHS) $(LIBS) $(INCLUDE_PATHS) -olibmeshtastic.dll -shared
+libmeshtastic.dll: $(C_SRC) $(wildcard *.h meshtastic/*.h nanopb/*.h)
+	$(CC) $(CPPFLAGS) $(C_FLAGS) $(INCLUDE_PATHS) $(C_SRC) $(LDFLAGS) $(LIB_PATHS) -shared -o $@ $(LIBS) -lm
 
 clean:
 	rm -f libmeshtastic.dll
+
+.PHONY: clean

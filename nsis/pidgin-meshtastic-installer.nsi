@@ -2,7 +2,9 @@
 
 ; HM NIS Edit Wizard helper defines
 !define PRODUCT_NAME "Pidgin Meshtastic Plugin"
+!ifndef PRODUCT_VERSION
 !define PRODUCT_VERSION "nightly-~SHA~"
+!endif
 !define PRODUCT_PUBLISHER "dadecoza"
 !define PRODUCT_WEB_SITE "https://github.com/dadecoza/pidgin-meshtastic"
 
@@ -32,6 +34,7 @@ Icon "pidgin-meshtastic.ico"
 Name "${PRODUCT_NAME} ${PRODUCT_VERSION}"
 OutFile "..\pidgin-meshtastic-setup.exe"
 InstallDir "$PROGRAMFILES\Pidgin"
+RequestExecutionLevel admin
 ShowInstDetails show
 
 Section "MainSection" SEC01

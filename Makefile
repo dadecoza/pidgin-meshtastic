@@ -91,4 +91,4 @@ test-valgrind: tests/test_core tests/test_plugin
 	valgrind --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1 ./tests/test_core
 	valgrind --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=1 ./tests/test_plugin
 analyze:
-	clang --analyze -fno-caret-diagnostics $(CPPFLAGS) $(INCLUDE_PATHS) meshtastic.c mt_safety.c mt_framing.c mt_pending.c mtstrings.c
+	clang --analyze -fno-caret-diagnostics -Xanalyzer -analyzer-werror $(CPPFLAGS) $(INCLUDE_PATHS) meshtastic.c mt_safety.c mt_framing.c mt_pending.c mtstrings.c
